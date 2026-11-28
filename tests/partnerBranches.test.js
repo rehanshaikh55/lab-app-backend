@@ -7,6 +7,7 @@ import Lab from '../models/lab.js';
 import Test from '../models/test.js';
 import Booking from '../models/booking.js';
 import BookingEvent from '../models/bookingEvent.js';
+import LabAssistant from '../models/labAssistant.js';
 import { computePricing } from '../services/_shared/pricing.js';
 
 let app, owner, labA, labB, soloLab, testA, testB, customer;
@@ -43,7 +44,7 @@ after(async () => { await teardownTestApp(app); });
 beforeEach(async () => {
   await Promise.all([
     User.deleteMany({}), Lab.deleteMany({}), Test.deleteMany({}),
-    Booking.deleteMany({}), BookingEvent.deleteMany({}),
+    Booking.deleteMany({}), BookingEvent.deleteMany({}), LabAssistant.deleteMany({}),
   ]);
   const passwordHash = await bcrypt.hash('pass123', 12);
   owner = await User.create({ name: 'Owner', email: 'pb-owner@x.com', roles: ['LAB_OWNER'], passwordHash });
@@ -229,4 +230,39 @@ test('GET /partner/bookings?q=<code> finds the booking', async () => {
   assert.equal((await ids(`from=${d}&to=${d}`)).length, 2);
   const tomorrow = new Date(today().getTime() + 86400000).toISOString().slice(0, 10);
   assert.equal((await ids(`from=${tomorrow}`)).length, 0);
+});
+
+test('a deactivated lab is unreachable for its owner and receptionist', async () => {
+  await Lab.updateOne({ _id: labA._id }, { isActive: false });
+  const owner = await call('GET', '/api/partner/today', ownerToken, { labId: labA._id });
+  assert.equal(owner.statusCode, 404);
+  assert.equal(owner.json().type, ERR('LAB_NOT_FOUND'));
+  const recep = await call('GET', '/api/partner/today', receptionistToken);
+  assert.equal(recep.statusCode, 404);
+  assert.equal(recep.json().type, ERR('LAB_NOT_FOUND'));
+});
+
+test('owner with one active and one inactive lab works without the header', async () => {
+  await Lab.updateOne({ _id: labA._id }, { isActive: false });
+  const res = await call('GET', '/api/partner/today', ownerToken);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().lab.name, 'Branch B');
+  const labs = await call('GET', '/api/partner/labs', ownerToken);
+  assert.deepEqual(labs.json().labs.map((l) => l.name), ['Branch B']);
+});
+
+test('PUT /partner/assistants/:id cannot move an assistant to another lab or user', async () => {
+  const assistant = await LabAssistant.create({ user: owner._id, lab: soloLab._id, name: 'Asha', phone: '1' });
+  const moved = await call('PUT', `/api/partner/assistants/${assistant._id}`, soloToken, { payload: { lab: labA._id.toString() } });
+  assert.equal(moved.statusCode, 400);
+  const reUser = await call('PUT', `/api/partner/assistants/${assistant._id}`, soloToken, { payload: { user: customer._id.toString() } });
+  assert.equal(reUser.statusCode, 400);
+  const after = await LabAssistant.findById(assistant._id);
+  assert.equal(after.lab.toString(), soloLab._id.toString());
+  assert.equal(after.user.toString(), owner._id.toString());
+
+  const renamed = await call('PUT', `/api/partner/assistants/${assistant._id}`, soloToken, { payload: { name: 'Asha K', phone: '2' } });
+  assert.equal(renamed.statusCode, 200);
+  assert.equal(renamed.json().assistant.name, 'Asha K');
+  assert.equal(renamed.json().assistant.phone, '2');
 });

@@ -215,11 +215,16 @@ export const createAssistant = async ({ user, labId, name, phone, assistantUserI
   });
 };
 
+// Only these fields are editable; `lab` and `user` must never be reassigned through an update.
+const ASSISTANT_EDITABLE = ['name', 'phone', 'isActive'];
+
 export const updateAssistant = async ({ user, labId, assistantId, update }) => {
   const lab = await getPartnerLab({ user, labId });
+  const $set = {};
+  for (const k of ASSISTANT_EDITABLE) if (update?.[k] !== undefined) $set[k] = update[k];
   const assistant = await LabAssistant.findOneAndUpdate(
     { _id: assistantId, lab: lab._id },
-    update,
+    { $set },
     { new: true },
   );
   if (!assistant) throw Errors.NOT_FOUND('Assistant');

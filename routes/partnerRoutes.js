@@ -156,7 +156,21 @@ export const partnerRoutes = async (fastify) => {
 
   fastify.put('/partner/assistants/:id', {
     ...ownerAuth,
-    schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
+    schema: {
+      params: idParams,
+      body: {
+        type: 'object',
+        properties: {
+          name:     { type: 'string' },
+          phone:    { type: 'string' },
+          isActive: { type: 'boolean' },
+        },
+        // Fastify's Ajv strips unknown keys (removeAdditional); propertyNames makes them a 400
+        // so a client trying to set `lab` or `user` is told so instead of silently ignored.
+        propertyNames: { enum: ['name', 'phone', 'isActive'] },
+        additionalProperties: false,
+      },
+    },
   }, updateAssistant);
 
   fastify.put('/partner/assistants/:id/availability', {
