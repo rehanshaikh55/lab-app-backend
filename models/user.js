@@ -25,9 +25,11 @@ const userSchema = new mongoose.Schema({
   passwordHash: { type: String },
   roles: {
     type: [String],
-    enum: ['CUSTOMER', 'LAB_OWNER', 'LAB_ASSISTANT', 'ADMIN'],
+    enum: ['CUSTOMER', 'LAB_OWNER', 'LAB_ASSISTANT', 'LAB_RECEPTIONIST', 'ADMIN'],
     default: ['CUSTOMER'],
   },
+  // The branch a LAB_RECEPTIONIST works at. Unused for other roles.
+  labId:      { type: mongoose.Schema.Types.ObjectId, ref: 'Lab', index: true, sparse: true },
   addresses:  [addressSchema],
   dependents: [dependentSchema],
   location: {

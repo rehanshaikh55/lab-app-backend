@@ -6,7 +6,7 @@ export const reportRoutes = async (fastify) => {
   fastify.get('/reports/:id', { preHandler: [verifyJWT] }, getReport);
 
   fastify.put('/partner/bookings/:id/reports/:reportId', {
-    preHandler: [verifyJWT, requireRoles('LAB_OWNER')],
+    preHandler: [verifyJWT, requireRoles('LAB_OWNER', 'LAB_RECEPTIONIST')],
     schema: {
       params: {
         type: 'object', required: ['id', 'reportId'],

@@ -1,39 +1,35 @@
 import crypto from 'crypto';
 import Booking from '../models/booking.js';
-import Lab from '../models/lab.js';
+import BookingEvent from '../models/bookingEvent.js';
+import User from '../models/user.js';
 import LabAssistant from '../models/labAssistant.js';
 import { storage } from '../integrations/storage/storage.js';
 import { Errors } from '../common/errors.js';
 import { readUploadBuffer } from './_shared/readUpload.js';
-import { assertTransition, buildTimeline } from './_shared/transitions.js';
+import { assertTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
+import { toPartnerBooking } from './_shared/partnerBooking.js';
+import { getPartnerLab } from './partnerLabService.js';
 import { releaseSlot } from './slotCapacityService.js';
 import { linkReport as linkReportDoc } from './reportService.js';
 import { notifyBookingStatus } from './notificationService.js';
 
 const MAX_REPORT_SIZE = 10 * 1024 * 1024;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-const withTimeline = (b) => {
-  if (!b) return b;
-  const obj = typeof b.toObject === 'function' ? b.toObject({ virtuals: true }) : b;
-  return { ...obj, timeline: buildTimeline(obj.status) };
-};
+const actorTypeOf = (user) => ((user.roles || []).includes('LAB_OWNER') ? 'LAB_OWNER' : 'LAB_RECEPTIONIST');
 
-export const getOwnedLab = async (userId) => {
-  const lab = await Lab.findOne({ owner: userId, isActive: true });
-  if (!lab) throw Errors.NOT_FOUND('Lab');
-  return lab;
-};
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const findOwnedBooking = async (userId, bookingId, instance) => {
-  const lab = await getOwnedLab(userId);
+const findPartnerBooking = async ({ user, labId, bookingId }, instance) => {
+  const lab = await getPartnerLab({ user, labId });
   const booking = await Booking.findOne({ _id: bookingId, lab: lab._id });
   if (!booking) throw Errors.BOOKING_NOT_FOUND(instance);
   return { lab, booking };
 };
 
-export const getDailyBookings = async (userId) => {
-  const lab = await getOwnedLab(userId);
+export const getDailyBookings = async ({ user, labId }) => {
+  const lab = await getPartnerLab({ user, labId });
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const tomorrow = new Date(today);
@@ -46,13 +42,28 @@ export const getDailyBookings = async (userId) => {
     .populate('tests', 'name price')
     .populate('labAssistant', 'name phone')
     .sort({ 'slot.start': 1 });
-  return { bookings: bookings.map(withTimeline), date: today.toISOString().split('T')[0] };
+  return { bookings: bookings.map(toPartnerBooking), date: today.toISOString().split('T')[0] };
 };
 
-export const getPartnerBookings = async ({ userId, status, page = 1, limit = 20 }) => {
-  const lab = await getOwnedLab(userId);
+// `from`/`to` are inclusive calendar days on scheduledDate. `q` matches the booking code,
+// the patient snapshot name, or the booking user's name/phone — case-insensitive and literal.
+export const getPartnerBookings = async ({ user, labId, status, from, to, q, page = 1, limit = 20 }) => {
+  const lab = await getPartnerLab({ user, labId });
   const query = { lab: lab._id };
   if (status) query.status = status;
+  if (from || to) {
+    query.scheduledDate = {};
+    if (from) query.scheduledDate.$gte = new Date(from);
+    if (to) query.scheduledDate.$lt = new Date(new Date(to).getTime() + DAY_MS);
+  }
+  if (q) {
+    const re = new RegExp(escapeRegex(q), 'i');
+    const customerIds = await User.find({
+      _id: { $in: await Booking.distinct('user', { lab: lab._id }) },
+      $or: [{ name: re }, { phone: re }],
+    }).distinct('_id');
+    query.$or = [{ code: re }, { 'patient.name': re }, { user: { $in: customerIds } }];
+  }
   const skip = (parseInt(page) - 1) * parseInt(limit);
   const [bookings, total] = await Promise.all([
     Booking.find(query)
@@ -64,15 +75,27 @@ export const getPartnerBookings = async ({ userId, status, page = 1, limit = 20 
     Booking.countDocuments(query),
   ]);
   return {
-    bookings: bookings.map(withTimeline),
+    bookings: bookings.map(toPartnerBooking),
     total,
     page: parseInt(page),
     limit: parseInt(limit),
   };
 };
 
-export const getTodaySummary = async (userId) => {
-  const lab = await getOwnedLab(userId);
+export const getPartnerBooking = async ({ user, labId, bookingId }) => {
+  const { booking } = await findPartnerBooking({ user, labId, bookingId }, `/partner/bookings/${bookingId}`);
+  await booking.populate([
+    { path: 'user', select: 'name phone email' },
+    { path: 'tests', select: 'name price turnaroundHours' },
+    { path: 'labAssistant', select: 'name phone' },
+    { path: 'reports.report' },
+  ]);
+  const events = await BookingEvent.find({ booking: booking._id }).sort({ createdAt: 1 });
+  return { booking: toPartnerBooking(booking), events };
+};
+
+export const getTodaySummary = async ({ user, labId }) => {
+  const lab = await getPartnerLab({ user, labId });
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const tomorrow = new Date(today);
@@ -92,37 +115,37 @@ export const getTodaySummary = async (userId) => {
   return {
     lab: { id: lab._id, name: lab.name },
     stats: { total, pending, inProgress, done },
-    requests: requests.map(withTimeline),
+    requests: requests.map(toPartnerBooking),
   };
 };
 
-export const acceptBooking = async ({ userId, bookingId }) => {
-  const { booking } = await findOwnedBooking(userId, bookingId, `/partner/bookings/${bookingId}`);
+export const acceptBooking = async ({ user, labId, bookingId }) => {
+  const { booking } = await findPartnerBooking({ user, labId, bookingId }, `/partner/bookings/${bookingId}`);
   assertTransition(booking.status, 'CONFIRMED', `Cannot confirm a ${booking.status} booking`);
   const fromStatus = booking.status;
   booking.status = 'CONFIRMED';
   await booking.save();
-  await recordEvent({ booking, fromStatus, toStatus: 'CONFIRMED', actorType: 'LAB_OWNER', actorId: userId });
+  await recordEvent({ booking, fromStatus, toStatus: 'CONFIRMED', actorType: actorTypeOf(user), actorId: user._id });
   notifyBookingStatus(booking).catch(() => {});
-  return withTimeline(booking);
+  return toPartnerBooking(booking);
 };
 
-export const rejectBooking = async ({ userId, bookingId, reason }) => {
-  const { booking } = await findOwnedBooking(userId, bookingId, `/partner/bookings/${bookingId}`);
+export const rejectBooking = async ({ user, labId, bookingId, reason }) => {
+  const { booking } = await findPartnerBooking({ user, labId, bookingId }, `/partner/bookings/${bookingId}`);
   assertTransition(booking.status, 'CANCELLED', `Cannot reject a ${booking.status} booking`);
   const fromStatus = booking.status;
   booking.status = 'CANCELLED';
   booking.cancelBy = 'LAB';
   booking.cancelReason = reason || 'Rejected by lab';
   await booking.save();
-  await recordEvent({ booking, fromStatus, toStatus: 'CANCELLED', actorType: 'LAB_OWNER', actorId: userId, reason: booking.cancelReason });
+  await recordEvent({ booking, fromStatus, toStatus: 'CANCELLED', actorType: actorTypeOf(user), actorId: user._id, reason: booking.cancelReason });
   await releaseSlot({ labId: booking.lab, scheduledDate: booking.scheduledDate, slotStart: booking.slot.start });
   notifyBookingStatus(booking).catch(() => {});
-  return withTimeline(booking);
+  return toPartnerBooking(booking);
 };
 
-const advance = async ({ userId, bookingId, toStatus, allowedFrom }) => {
-  const { booking } = await findOwnedBooking(userId, bookingId, `/partner/bookings/${bookingId}`);
+const advance = async ({ user, labId, bookingId, toStatus, allowedFrom }) => {
+  const { booking } = await findPartnerBooking({ user, labId, bookingId }, `/partner/bookings/${bookingId}`);
   if (!allowedFrom.includes(booking.status)) {
     throw Errors.INVALID_BOOKING_TRANSITION(`Cannot move booking from ${booking.status} to ${toStatus}`);
   }
@@ -130,16 +153,16 @@ const advance = async ({ userId, bookingId, toStatus, allowedFrom }) => {
   const fromStatus = booking.status;
   booking.status = toStatus;
   await booking.save();
-  await recordEvent({ booking, fromStatus, toStatus, actorType: 'LAB_OWNER', actorId: userId });
+  await recordEvent({ booking, fromStatus, toStatus, actorType: actorTypeOf(user), actorId: user._id });
   notifyBookingStatus(booking).catch(() => {});
-  return withTimeline(booking);
+  return toPartnerBooking(booking);
 };
 
 export const markCollected  = (args) => advance({ ...args, toStatus: 'COLLECTED',  allowedFrom: ['CONFIRMED'] });
 export const markProcessing = (args) => advance({ ...args, toStatus: 'PROCESSING', allowedFrom: ['COLLECTED'] });
 
-export const reassignAssistant = async ({ userId, bookingId, assistantId }) => {
-  const { lab, booking } = await findOwnedBooking(userId, bookingId, `/partner/bookings/${bookingId}`);
+export const reassignAssistant = async ({ user, labId, bookingId, assistantId }) => {
+  const { lab, booking } = await findPartnerBooking({ user, labId, bookingId }, `/partner/bookings/${bookingId}`);
   const assistant = await LabAssistant.findOne({ _id: assistantId, lab: lab._id, isActive: true });
   if (!assistant) throw Errors.ASSISTANT_UNAVAILABLE();
   const fromStatus = booking.status;
@@ -153,13 +176,13 @@ export const reassignAssistant = async ({ userId, bookingId, assistantId }) => {
   }
   await booking.save();
   if (booking.status !== fromStatus) {
-    await recordEvent({ booking, fromStatus, toStatus: booking.status, actorType: 'LAB_OWNER', actorId: userId });
+    await recordEvent({ booking, fromStatus, toStatus: booking.status, actorType: actorTypeOf(user), actorId: user._id });
   }
-  return withTimeline(booking);
+  return toPartnerBooking(booking);
 };
 
-export const uploadReportFile = async ({ userId, fileData }) => {
-  await getOwnedLab(userId);
+export const uploadReportFile = async ({ user, labId, fileData }) => {
+  await getPartnerLab({ user, labId });
   if (!fileData) throw Errors.VALIDATION_ERROR('No file uploaded');
   if (fileData.mimetype !== 'application/pdf') throw Errors.INVALID_FILE_TYPE();
   const buffer = await readUploadBuffer(fileData, MAX_REPORT_SIZE);
@@ -170,30 +193,30 @@ export const uploadReportFile = async ({ userId, fileData }) => {
   return { uri: filePath, checksum };
 };
 
-export const linkReport = async ({ userId, bookingId, uri, checksum, testId, parameters }) => {
-  const { booking } = await findOwnedBooking(userId, bookingId, `/partner/bookings/${bookingId}/report`);
+export const linkReport = async ({ user, labId, bookingId, uri, checksum, testId, parameters }) => {
+  const { booking } = await findPartnerBooking({ user, labId, bookingId }, `/partner/bookings/${bookingId}/report`);
   const report = await linkReportDoc({ booking, uri, checksum, testId, parameters });
   notifyBookingStatus(booking).catch(() => {});
   return report;
 };
 
-export const listAssistants = async (userId) => {
-  const lab = await getOwnedLab(userId);
+export const listAssistants = async ({ user, labId }) => {
+  const lab = await getPartnerLab({ user, labId });
   return LabAssistant.find({ lab: lab._id, isActive: true });
 };
 
-export const createAssistant = async ({ userId, name, phone, assistantUserId }) => {
-  const lab = await getOwnedLab(userId);
+export const createAssistant = async ({ user, labId, name, phone, assistantUserId }) => {
+  const lab = await getPartnerLab({ user, labId });
   return LabAssistant.create({
     lab: lab._id,
-    user: assistantUserId || userId,
+    user: assistantUserId || user._id,
     name,
     phone,
   });
 };
 
-export const updateAssistant = async ({ userId, assistantId, update }) => {
-  const lab = await getOwnedLab(userId);
+export const updateAssistant = async ({ user, labId, assistantId, update }) => {
+  const lab = await getPartnerLab({ user, labId });
   const assistant = await LabAssistant.findOneAndUpdate(
     { _id: assistantId, lab: lab._id },
     update,
@@ -203,8 +226,8 @@ export const updateAssistant = async ({ userId, assistantId, update }) => {
   return assistant;
 };
 
-export const setAssistantAvailability = async ({ userId, assistantId, availability }) => {
-  const lab = await getOwnedLab(userId);
+export const setAssistantAvailability = async ({ user, labId, assistantId, availability }) => {
+  const lab = await getPartnerLab({ user, labId });
   const assistant = await LabAssistant.findOneAndUpdate(
     { _id: assistantId, lab: lab._id },
     { availability },
@@ -214,8 +237,8 @@ export const setAssistantAvailability = async ({ userId, assistantId, availabili
   return assistant;
 };
 
-export const getAnalyticsOverview = async (userId) => {
-  const lab = await getOwnedLab(userId);
+export const getAnalyticsOverview = async ({ user, labId }) => {
+  const lab = await getPartnerLab({ user, labId });
   const [totalBookings, completedBookings, cancelledBookings, revenueResult] = await Promise.all([
     Booking.countDocuments({ lab: lab._id }),
     Booking.countDocuments({ lab: lab._id, status: 'COMPLETED' }),
@@ -244,8 +267,8 @@ export const getAnalyticsOverview = async (userId) => {
   };
 };
 
-export const getRevenueAnalytics = async ({ userId, from, to }) => {
-  const lab = await getOwnedLab(userId);
+export const getRevenueAnalytics = async ({ user, labId, from, to }) => {
+  const lab = await getPartnerLab({ user, labId });
   const match = { lab: lab._id, status: 'COMPLETED' };
   if (from || to) {
     match.createdAt = {};
@@ -266,8 +289,8 @@ export const getRevenueAnalytics = async ({ userId, from, to }) => {
   return { revenue };
 };
 
-export const getSlotsAnalytics = async (userId) => {
-  const lab = await getOwnedLab(userId);
+export const getSlotsAnalytics = async ({ user, labId }) => {
+  const lab = await getPartnerLab({ user, labId });
   const peakSlots = await Booking.aggregate([
     { $match: { lab: lab._id, status: { $in: ['CONFIRMED', 'COLLECTED', 'PROCESSING', 'COMPLETED'] } } },
     { $group: { _id: '$slot.start', count: { $sum: 1 } } },
@@ -277,11 +300,11 @@ export const getSlotsAnalytics = async (userId) => {
   return { peakSlots };
 };
 
-export const getCustomerHistory = async ({ userId, customerId }) => {
-  const lab = await getOwnedLab(userId);
+export const getCustomerHistory = async ({ user, labId, customerId }) => {
+  const lab = await getPartnerLab({ user, labId });
   const bookings = await Booking.find({ lab: lab._id, user: customerId })
     .populate('tests', 'name price')
     .populate('reports.report')
     .sort({ createdAt: -1 });
-  return { bookings: bookings.map(withTimeline) };
+  return { bookings: bookings.map(toPartnerBooking) };
 };

@@ -1,20 +1,12 @@
 import Report from '../models/report.js';
 import Booking from '../models/booking.js';
-import Lab from '../models/lab.js';
+import { getPartnerLab } from './partnerLabService.js';
+import { ownerSafeBooking } from './_shared/partnerBooking.js';
 import { storage } from '../integrations/storage/storage.js';
 import { Errors } from '../common/errors.js';
 import { notify } from './notificationService.js';
 import { assertTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
-
-// Duplicated here (rather than importing partnerService.js's getOwnedLab) to avoid a circular
-// import: partnerService.js already imports linkReport from this module at module scope, so a
-// static top-level import of partnerService.js from here would create a real cycle.
-const getOwnedLab = async (userId) => {
-  const lab = await Lab.findOne({ owner: userId, isActive: true });
-  if (!lab) throw Errors.NOT_FOUND('Lab');
-  return lab;
-};
 
 export const linkReport = async ({ booking, uri, checksum, testId, parameters }) => {
   const report = await Report.create({
@@ -49,11 +41,11 @@ export const linkReport = async ({ booking, uri, checksum, testId, parameters })
   return report;
 };
 
-export const replaceReport = async ({ userId, oldReportId, uri, checksum, parameters, reason }) => {
+export const replaceReport = async ({ user, labId, oldReportId, uri, checksum, parameters, reason }) => {
   if (!reason) throw Errors.VALIDATION_ERROR('A reason is required to replace a report');
   const old = await Report.findById(oldReportId).populate('booking');
   if (!old) throw Errors.NOT_FOUND('Report');
-  const lab = await getOwnedLab(userId);
+  const lab = await getPartnerLab({ user, labId });
   if (!old.booking || old.booking.lab.toString() !== lab._id.toString()) {
     throw Errors.NOT_FOUND('Report');
   }
@@ -89,8 +81,8 @@ export const replaceReport = async ({ userId, oldReportId, uri, checksum, parame
   return fresh;
 };
 
-export const getTatBoard = async (userId) => {
-  const lab = await getOwnedLab(userId);
+export const getTatBoard = async ({ user, labId }) => {
+  const lab = await getPartnerLab({ user, labId });
   const now = new Date();
   const items = await Booking.aggregate([
     { $match: { lab: lab._id, status: 'PROCESSING' } },
@@ -104,7 +96,7 @@ export const getTatBoard = async (userId) => {
     { $project: { testDocs: 0 } },
     { $sort: { expectedAt: 1 } },
   ]);
-  return { items };
+  return { items: items.map(ownerSafeBooking) };
 };
 
 export const getReportForUser = async ({ userId, reportId }) => {

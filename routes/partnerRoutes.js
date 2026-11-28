@@ -1,6 +1,7 @@
 import { registerMultipart } from './_multipart.js';
 import { verifyJWT } from '../middlewares/authMiddleware.js';
 import { requireRoles } from '../middlewares/rbacMiddleware.js';
+import { NAME_SCHEMA } from './_schemas.js';
 import {
   getDailyBookings,
   getPartnerBookings,
@@ -21,17 +22,28 @@ import {
   getSlotsAnalytics,
   getCustomerHistory,
   getTatBoard,
+  listLabs,
+  getPartnerBooking,
+  listStaff,
+  createStaff,
+  updateStaff,
 } from '../controllers/partnerController.js';
 
 export const partnerRoutes = async (fastify) => {
   await registerMultipart(fastify);
+  // Owner-only: analytics, staff, settings, earnings, branch list, assistant management.
   const ownerAuth = { preHandler: [verifyJWT, requireRoles('LAB_OWNER')] };
+  // Day-to-day desk work, open to receptionists of the branch as well.
+  const staffAuth = { preHandler: [verifyJWT, requireRoles('LAB_OWNER', 'LAB_RECEPTIONIST')] };
+  const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string' } } };
 
-  fastify.get('/partner/today',           ownerAuth, getToday);
-  fastify.get('/partner/bookings/daily',  ownerAuth, getDailyBookings);
+  fastify.get('/partner/labs', ownerAuth, listLabs);
+
+  fastify.get('/partner/today',           staffAuth, getToday);
+  fastify.get('/partner/bookings/daily',  staffAuth, getDailyBookings);
 
   fastify.get('/partner/bookings', {
-    ...ownerAuth,
+    ...staffAuth,
     schema: {
       querystring: {
         type: 'object',
@@ -39,18 +51,23 @@ export const partnerRoutes = async (fastify) => {
           status: { type: 'string', enum: ['PENDING', 'CONFIRMED', 'COLLECTED', 'PROCESSING', 'COMPLETED', 'CANCELLED'] },
           page:   { type: 'integer', default: 1 },
           limit:  { type: 'integer', default: 20 },
+          from:   { type: 'string', format: 'date' },
+          to:     { type: 'string', format: 'date' },
+          q:      { type: 'string', minLength: 1, maxLength: 100 },
         },
       },
     },
   }, getPartnerBookings);
 
+  fastify.get('/partner/bookings/:id', { ...staffAuth, schema: { params: idParams } }, getPartnerBooking);
+
   fastify.post('/partner/bookings/:id/accept', {
-    ...ownerAuth,
+    ...staffAuth,
     schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
   }, acceptBooking);
 
   fastify.post('/partner/bookings/:id/reject', {
-    ...ownerAuth,
+    ...staffAuth,
     schema: {
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } },
       body: {
@@ -62,17 +79,17 @@ export const partnerRoutes = async (fastify) => {
   }, rejectBooking);
 
   fastify.post('/partner/bookings/:id/mark-collected', {
-    ...ownerAuth,
+    ...staffAuth,
     schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
   }, markCollected);
 
   fastify.post('/partner/bookings/:id/mark-processing', {
-    ...ownerAuth,
+    ...staffAuth,
     schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
   }, markProcessing);
 
   fastify.post('/partner/bookings/:id/reassign', {
-    ...ownerAuth,
+    ...staffAuth,
     schema: {
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } },
       body: {
@@ -84,10 +101,10 @@ export const partnerRoutes = async (fastify) => {
     },
   }, reassignAssistant);
 
-  fastify.post('/partner/reports/upload', ownerAuth, uploadReport);
+  fastify.post('/partner/reports/upload', staffAuth, uploadReport);
 
   fastify.post('/partner/bookings/:id/report', {
-    ...ownerAuth,
+    ...staffAuth,
     schema: {
       params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } },
       body: {
@@ -119,7 +136,7 @@ export const partnerRoutes = async (fastify) => {
     },
   }, linkReport);
 
-  fastify.get('/partner/assistants', ownerAuth, listAssistants);
+  fastify.get('/partner/assistants', staffAuth, listAssistants);
 
   fastify.post('/partner/assistants', {
     ...ownerAuth,
@@ -165,9 +182,41 @@ export const partnerRoutes = async (fastify) => {
   fastify.get('/partner/analytics/slots', ownerAuth, getSlotsAnalytics);
 
   fastify.get('/partner/customers/:customerId/history', {
-    ...ownerAuth,
+    ...staffAuth,
     schema: { params: { type: 'object', required: ['customerId'], properties: { customerId: { type: 'string' } } } },
   }, getCustomerHistory);
 
-  fastify.get('/partner/tat-board', ownerAuth, getTatBoard);
+  fastify.get('/partner/tat-board', staffAuth, getTatBoard);
+
+  fastify.get('/partner/staff', ownerAuth, listStaff);
+
+  fastify.post('/partner/staff', {
+    ...ownerAuth,
+    schema: {
+      body: {
+        type: 'object',
+        required: ['name', 'email', 'password'],
+        properties: {
+          name:     NAME_SCHEMA,
+          email:    { type: 'string', format: 'email' },
+          phone:    { type: 'string' },
+          password: { type: 'string', minLength: 6 },
+        },
+        additionalProperties: false,
+      },
+    },
+  }, createStaff);
+
+  fastify.patch('/partner/staff/:id', {
+    ...ownerAuth,
+    schema: {
+      params: idParams,
+      body: {
+        type: 'object',
+        required: ['active'],
+        properties: { active: { type: 'boolean' } },
+        additionalProperties: false,
+      },
+    },
+  }, updateStaff);
 };

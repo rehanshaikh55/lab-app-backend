@@ -1,23 +1,37 @@
 import * as partnerService from '../services/partnerService.js';
+import * as partnerLabService from '../services/partnerLabService.js';
+import * as partnerStaffService from '../services/partnerStaffService.js';
 import * as reportService from '../services/reportService.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
+// Who is acting and on which branch: the web dashboard switches branches with the X-Lab-Id header.
+const partnerCtx = (req) => ({ user: req.user, labId: req.headers['x-lab-id'] });
+
+export const listLabs = asyncHandler(async (req, reply) =>
+  reply.code(200).send({ labs: await partnerLabService.listOwnerLabs(req.user) }));
+
 export const getDailyBookings = asyncHandler(async (req, reply) =>
-  reply.code(200).send(await partnerService.getDailyBookings(req.user._id)));
+  reply.code(200).send(await partnerService.getDailyBookings(partnerCtx(req))));
 
 export const getPartnerBookings = asyncHandler(async (req, reply) =>
   reply.code(200).send(await partnerService.getPartnerBookings({
-    userId: req.user._id,
+    ...partnerCtx(req),
     ...req.query,
   })));
 
+export const getPartnerBooking = asyncHandler(async (req, reply) =>
+  reply.code(200).send(await partnerService.getPartnerBooking({
+    ...partnerCtx(req),
+    bookingId: req.params.id,
+  })));
+
 export const getToday = asyncHandler(async (req, reply) =>
-  reply.code(200).send(await partnerService.getTodaySummary(req.user._id)));
+  reply.code(200).send(await partnerService.getTodaySummary(partnerCtx(req))));
 
 export const acceptBooking = asyncHandler(async (req, reply) =>
   reply.code(200).send({
     booking: await partnerService.acceptBooking({
-      userId: req.user._id,
+      ...partnerCtx(req),
       bookingId: req.params.id,
     }),
   }));
@@ -25,7 +39,7 @@ export const acceptBooking = asyncHandler(async (req, reply) =>
 export const rejectBooking = asyncHandler(async (req, reply) =>
   reply.code(200).send({
     booking: await partnerService.rejectBooking({
-      userId: req.user._id,
+      ...partnerCtx(req),
       bookingId: req.params.id,
       reason: req.body?.reason,
     }),
@@ -34,7 +48,7 @@ export const rejectBooking = asyncHandler(async (req, reply) =>
 export const markCollected = asyncHandler(async (req, reply) =>
   reply.code(200).send({
     booking: await partnerService.markCollected({
-      userId: req.user._id,
+      ...partnerCtx(req),
       bookingId: req.params.id,
     }),
   }));
@@ -42,7 +56,7 @@ export const markCollected = asyncHandler(async (req, reply) =>
 export const markProcessing = asyncHandler(async (req, reply) =>
   reply.code(200).send({
     booking: await partnerService.markProcessing({
-      userId: req.user._id,
+      ...partnerCtx(req),
       bookingId: req.params.id,
     }),
   }));
@@ -50,7 +64,7 @@ export const markProcessing = asyncHandler(async (req, reply) =>
 export const reassignAssistant = asyncHandler(async (req, reply) =>
   reply.code(200).send({
     booking: await partnerService.reassignAssistant({
-      userId: req.user._id,
+      ...partnerCtx(req),
       bookingId: req.params.id,
       assistantId: req.body.assistantId,
     }),
@@ -58,26 +72,26 @@ export const reassignAssistant = asyncHandler(async (req, reply) =>
 
 export const uploadReport = asyncHandler(async (req, reply) =>
   reply.code(200).send(await partnerService.uploadReportFile({
-    userId: req.user._id,
+    ...partnerCtx(req),
     fileData: await req.file(),
   })));
 
 export const linkReport = asyncHandler(async (req, reply) =>
   reply.code(201).send({
     report: await partnerService.linkReport({
-      userId: req.user._id,
+      ...partnerCtx(req),
       bookingId: req.params.id,
       ...req.body,
     }),
   }));
 
 export const listAssistants = asyncHandler(async (req, reply) =>
-  reply.code(200).send({ assistants: await partnerService.listAssistants(req.user._id) }));
+  reply.code(200).send({ assistants: await partnerService.listAssistants(partnerCtx(req)) }));
 
 export const createAssistant = asyncHandler(async (req, reply) =>
   reply.code(201).send({
     assistant: await partnerService.createAssistant({
-      userId: req.user._id,
+      ...partnerCtx(req),
       name: req.body.name,
       phone: req.body.phone,
       assistantUserId: req.body.userId,
@@ -87,7 +101,7 @@ export const createAssistant = asyncHandler(async (req, reply) =>
 export const updateAssistant = asyncHandler(async (req, reply) =>
   reply.code(200).send({
     assistant: await partnerService.updateAssistant({
-      userId: req.user._id,
+      ...partnerCtx(req),
       assistantId: req.params.id,
       update: req.body,
     }),
@@ -96,29 +110,49 @@ export const updateAssistant = asyncHandler(async (req, reply) =>
 export const setAssistantAvailability = asyncHandler(async (req, reply) =>
   reply.code(200).send({
     assistant: await partnerService.setAssistantAvailability({
-      userId: req.user._id,
+      ...partnerCtx(req),
       assistantId: req.params.id,
       availability: req.body,
     }),
   }));
 
 export const getAnalyticsOverview = asyncHandler(async (req, reply) =>
-  reply.code(200).send(await partnerService.getAnalyticsOverview(req.user._id)));
+  reply.code(200).send(await partnerService.getAnalyticsOverview(partnerCtx(req))));
 
 export const getRevenueAnalytics = asyncHandler(async (req, reply) =>
   reply.code(200).send(await partnerService.getRevenueAnalytics({
-    userId: req.user._id,
+    ...partnerCtx(req),
     ...req.query,
   })));
 
 export const getSlotsAnalytics = asyncHandler(async (req, reply) =>
-  reply.code(200).send(await partnerService.getSlotsAnalytics(req.user._id)));
+  reply.code(200).send(await partnerService.getSlotsAnalytics(partnerCtx(req))));
 
 export const getCustomerHistory = asyncHandler(async (req, reply) =>
   reply.code(200).send(await partnerService.getCustomerHistory({
-    userId: req.user._id,
+    ...partnerCtx(req),
     customerId: req.params.customerId,
   })));
 
 export const getTatBoard = asyncHandler(async (req, reply) =>
-  reply.code(200).send(await reportService.getTatBoard(req.user._id)));
+  reply.code(200).send(await reportService.getTatBoard(partnerCtx(req))));
+
+export const listStaff = asyncHandler(async (req, reply) => {
+  const lab = await partnerLabService.getPartnerLab(partnerCtx(req));
+  return reply.code(200).send({ receptionists: await partnerStaffService.listReceptionists({ lab }) });
+});
+
+export const createStaff = asyncHandler(async (req, reply) => {
+  const lab = await partnerLabService.getPartnerLab(partnerCtx(req));
+  const { name, email, phone, password } = req.body;
+  return reply.code(201).send({
+    receptionist: await partnerStaffService.createReceptionist({ lab, name, email, phone, password }),
+  });
+});
+
+export const updateStaff = asyncHandler(async (req, reply) => {
+  const lab = await partnerLabService.getPartnerLab(partnerCtx(req));
+  return reply.code(200).send({
+    receptionist: await partnerStaffService.setReceptionistActive({ lab, userId: req.params.id, active: req.body.active }),
+  });
+});

@@ -43,6 +43,10 @@ export const Errors = {
     new DomainError('INVALID_FILE_TYPE', 415, detail || 'Only PDF accepted for reports'),
   NOT_FOUND: (resource, instance) =>
     new DomainError('NOT_FOUND', 404, `${resource || 'Resource'} not found`, instance),
+  LAB_NOT_FOUND: (instance) =>
+    new DomainError('LAB_NOT_FOUND', 404, 'Lab not found or access denied', instance),
+  LAB_SELECTION_REQUIRED: () =>
+    new DomainError('LAB_SELECTION_REQUIRED', 400, 'You manage more than one lab: send the X-Lab-Id header to choose one'),
   UNAUTHORIZED: () =>
     new DomainError('UNAUTHORIZED', 401, 'Authentication required'),
   // Same message for unknown email and wrong password, so login can't be used

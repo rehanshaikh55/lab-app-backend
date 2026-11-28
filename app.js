@@ -22,7 +22,7 @@ export const buildApp = async ({ withAdmin = true } = {}) => {
   await app.register(cors, {
     origin: CORS_ORIGINS,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Lab-Id'],
   });
   await app.register(websocket);
 
