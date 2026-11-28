@@ -2,6 +2,8 @@ import crypto from 'crypto';
 import mongoose from 'mongoose';
 import Lab from '../models/lab.js';
 import Test from '../models/test.js';
+import LabChangeLog from '../models/labChangeLog.js';
+import { notifyAdmins } from './notificationService.js';
 import { Errors } from '../common/errors.js';
 import { storage } from '../integrations/storage/storage.js';
 import { readUploadBuffer } from './_shared/readUpload.js';
@@ -45,10 +47,14 @@ export const listOwnerLabs = async (user) =>
 // Status rules: a new lab starts DRAFT (isActive:true, so getPartnerLab can reach it, but hidden
 // from patients by PUBLIC_LAB_FILTER). Submit moves DRAFT/REJECTED -> SUBMITTED; an admin then
 // approves or rejects (services/adminFinanceService.js). The settings updates below never touch
-// onboardingStatus: editing a REJECTED lab keeps it REJECTED until the owner submits again, and
-// editing an APPROVED lab's profile, hours, policy or payment details keeps it APPROVED — these
-// are operational settings that Labzy does not re-review. (A KYC document uploaded after approval
-// is PENDING for admin review but does not unpublish the lab either.)
+// onboardingStatus:
+//   - DRAFT / REJECTED: freely editable; a REJECTED lab stays REJECTED until the owner submits.
+//   - SUBMITTED: every edit (profile, hours, policy, payment, KYC upload) is refused with
+//     LAB_UNDER_REVIEW, so an approval always covers exactly what the admin reviewed.
+//   - APPROVED: edits go live and the lab stays APPROVED (no re-review). Changes to the
+//     identity/payout fields in CHANGE_TRACKED (name, address, location, upiId, upiName) are
+//     appended to LabChangeLog and admins are notified. A KYC document uploaded after approval
+//     is PENDING for admin review but does not unpublish the lab.
 // ---------------------------------------------------------------------------------------------
 
 export const KYC_TYPES = ['LAB_LICENCE', 'NABL', 'OWNER_ID', 'PAN', 'OTHER'];
@@ -85,49 +91,108 @@ export const createLab = async ({ user, name, phone, address, location }) => {
 
 export const getOwnerLab = async ({ user, labId }) => toDashboardLab(await getPartnerLab({ user, labId }));
 
+// The lab an owner may edit: never one that is waiting for review.
+const getEditableLab = async ({ user, labId }) => {
+  const lab = await getPartnerLab({ user, labId });
+  if (lab.onboardingStatus === 'SUBMITTED') throw Errors.LAB_UNDER_REVIEW();
+  return lab;
+};
+
+// Normalised snapshots of the fields whose changes on an APPROVED lab are audited.
+const ADDRESS_KEYS = ['line1', 'line2', 'city', 'state', 'zipCode'];
+const CHANGE_TRACKED = {
+  name:     (lab) => lab.name ?? null,
+  address:  (lab) => Object.fromEntries(ADDRESS_KEYS.map((k) => [k, lab.address?.[k] ?? null])),
+  location: (lab) => {
+    const [lng, lat] = lab.location?.coordinates || [];
+    return { lat: lat ?? null, lng: lng ?? null };
+  },
+  upiId:    (lab) => lab.upiId ?? null,
+  upiName:  (lab) => lab.upiName ?? null,
+};
+const snapshot = (lab) => Object.fromEntries(Object.entries(CHANGE_TRACKED).map(([f, read]) => [f, read(lab)]));
+const diffSnapshots = (before, after) => Object.keys(CHANGE_TRACKED)
+  .filter((f) => JSON.stringify(before[f]) !== JSON.stringify(after[f]))
+  .map((field) => ({ field, from: before[field], to: after[field] }));
+
+const tellAdminsAboutChanges = async (lab, changes) => {
+  const fields = changes.map((c) => c.field).join(', ');
+  try {
+    await notifyAdmins({
+      event: 'LAB_DETAILS_CHANGED',
+      title: 'An approved lab changed its details',
+      body: `${lab.name} changed ${fields}.`,
+      data: { labId: lab._id.toString(), fields },
+    });
+  } catch (err) {
+    console.error(`[partnerLab] admin notification failed for lab ${lab._id}:`, err.message);
+  }
+};
+
+// Applies `mutate` to an editable lab and saves it.
+// - The save is conditioned on the status that was read ($where), so an edit racing a submit
+//   cannot land on a lab that is now under review.
+// - On an APPROVED lab, each tracked field whose value actually changed gets a LabChangeLog row.
+//   Rows are written BEFORE the lab is saved: if the audit cannot be written, the change does not
+//   go live (an unaudited payout-detail change is the worse failure). In the rare case the save
+//   then loses a race, the row records an attempted change.
+const editLab = async ({ user, labId }, mutate) => {
+  const lab = await getEditableLab({ user, labId });
+  const status = lab.onboardingStatus;
+  const before = status === 'APPROVED' ? snapshot(lab) : null;
+  mutate(lab);
+  const changes = before ? diffSnapshots(before, snapshot(lab)) : [];
+  if (changes.length) {
+    await LabChangeLog.insertMany(changes.map((c) => ({ lab: lab._id, ...c, changedBy: user._id })));
+  }
+  lab.$where = { onboardingStatus: status };
+  try {
+    await lab.save();
+  } catch (err) {
+    if (!(err instanceof mongoose.Error.DocumentNotFoundError)) throw err;
+    const now = await Lab.findById(lab._id).select('onboardingStatus').lean();
+    if (now?.onboardingStatus === 'SUBMITTED') throw Errors.LAB_UNDER_REVIEW();
+    throw Errors.CONFLICT('The lab changed while saving; reload and try again');
+  }
+  if (changes.length) await tellAdminsAboutChanges(lab, changes);
+  return toDashboardLab(lab);
+};
+
 const PROFILE_FIELDS = ['name', 'phone', 'email', 'description', 'offerText', 'amenities'];
 
-export const updateLabProfile = async ({ user, labId, update }) => {
-  const lab = await getPartnerLab({ user, labId });
+export const updateLabProfile = async ({ user, labId, update }) => editLab({ user, labId }, (lab) => {
   for (const key of PROFILE_FIELDS) if (update[key] !== undefined) lab.set(key, update[key]);
   if (update.address) {
     for (const [key, value] of Object.entries(update.address)) lab.set(`address.${key}`, value);
   }
   if (update.location) lab.set('location', toPoint(update.location));
-  await lab.save();
-  return toDashboardLab(lab);
-};
+});
 
 const toMinutes = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
 
 export const updateLabHours = async ({ user, labId, openingHours, slotMatrix }) => {
-  const lab = await getPartnerLab({ user, labId });
   for (const [day, hours] of Object.entries(openingHours || {})) {
     if (!hours.isClosed) {
       if (!hours.open || !hours.close) throw Errors.VALIDATION_ERROR(`${day}: give both open and close times, or mark it closed`);
       if (toMinutes(hours.open) >= toMinutes(hours.close)) throw Errors.VALIDATION_ERROR(`${day}: closing time must be after opening time`);
     }
-    lab.set(`openingHours.${day}`, { open: hours.open, close: hours.close, isClosed: !!hours.isClosed });
   }
-  for (const [key, value] of Object.entries(slotMatrix || {})) lab.set(`slotMatrix.${key}`, value);
-  await lab.save();
-  return toDashboardLab(lab);
+  return editLab({ user, labId }, (lab) => {
+    for (const [day, hours] of Object.entries(openingHours || {})) {
+      lab.set(`openingHours.${day}`, { open: hours.open, close: hours.close, isClosed: !!hours.isClosed });
+    }
+    for (const [key, value] of Object.entries(slotMatrix || {})) lab.set(`slotMatrix.${key}`, value);
+  });
 };
 
-export const updateLabPolicy = async ({ user, labId, policy }) => {
-  const lab = await getPartnerLab({ user, labId });
+export const updateLabPolicy = async ({ user, labId, policy }) => editLab({ user, labId }, (lab) => {
   for (const [key, value] of Object.entries(policy)) lab.set(`policy.${key}`, value);
-  await lab.save();
-  return toDashboardLab(lab);
-};
+});
 
-export const updateLabPayment = async ({ user, labId, upiId, upiName }) => {
-  const lab = await getPartnerLab({ user, labId });
+export const updateLabPayment = async ({ user, labId, upiId, upiName }) => editLab({ user, labId }, (lab) => {
   lab.upiId = upiId;
   if (upiName !== undefined) lab.upiName = upiName;
-  await lab.save();
-  return toDashboardLab(lab);
-};
+});
 
 // The declared MIME type must be one of these AND the bytes must start with the matching
 // signature, so a file is refused if the client mislabels its content type.
@@ -140,7 +205,7 @@ const KYC_FILE_TYPES = {
 const BAD_FILE = 'KYC documents must be a PDF, JPEG or PNG file';
 
 export const uploadKycDocument = async ({ user, labId, fileData }) => {
-  const lab = await getPartnerLab({ user, labId });
+  const lab = await getEditableLab({ user, labId });
   if (!fileData) throw Errors.VALIDATION_ERROR('Attach the document in a "file" field');
   const type = fileData.fields?.type?.value;
   if (!KYC_TYPES.includes(type)) {
@@ -164,12 +229,21 @@ export const uploadKycDocument = async ({ user, labId, fileData }) => {
   const uri = `kyc/${lab._id}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${kind.ext}`;
   await storage.uploadBuffer(buffer, uri, fileData.mimetype === 'image/jpg' ? 'image/jpeg' : fileData.mimetype);
 
+  // Re-checks "not under review" atomically: a submit may have landed during the upload.
   const updated = await Lab.findOneAndUpdate(
-    { _id: lab._id, [`kyc.documents.${MAX_KYC_DOCUMENTS - 1}`]: { $exists: false } },
+    {
+      _id: lab._id,
+      onboardingStatus: { $ne: 'SUBMITTED' },
+      [`kyc.documents.${MAX_KYC_DOCUMENTS - 1}`]: { $exists: false },
+    },
     { $push: { 'kyc.documents': { type, uri, status: 'PENDING' } } },
     { new: true },
   );
-  if (!updated) throw Errors.CONFLICT(`A lab can hold at most ${MAX_KYC_DOCUMENTS} KYC documents`);
+  if (!updated) {
+    const now = await Lab.findById(lab._id).select('onboardingStatus').lean();
+    if (now?.onboardingStatus === 'SUBMITTED') throw Errors.LAB_UNDER_REVIEW();
+    throw Errors.CONFLICT(`A lab can hold at most ${MAX_KYC_DOCUMENTS} KYC documents`);
+  }
   return { document: updated.kyc.documents.at(-1).toObject(), kyc: updated.kyc.toObject() };
 };
 

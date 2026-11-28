@@ -11,6 +11,12 @@ import { getPlatformSettings } from './platformSettingsService.js';
 // Labs visible to patients: active, approved by Labzy, and not paused for unpaid dues.
 export const PUBLIC_LAB_FILTER = { isActive: true, onboardingStatus: 'APPROVED', bookingsPausedForDues: { $ne: true } };
 
+// Internal billing / review data that must never reach patients. Every public lab read uses one
+// of these two forms: the `.select()` string for find queries, the `$project` stage for aggregates.
+export const PUBLIC_LAB_HIDDEN_FIELDS = ['__v', 'commissionRate', 'kyc', 'payoutBank', 'bookingsPausedForDues'];
+export const PUBLIC_LAB_SELECT = PUBLIC_LAB_HIDDEN_FIELDS.map((f) => `-${f}`).join(' ');
+export const PUBLIC_LAB_PROJECT = Object.fromEntries(PUBLIC_LAB_HIDDEN_FIELDS.map((f) => [f, 0]));
+
 export const searchTests = async (q) => {
   const filter = { isActive: true };
   const publicLabIds = await Lab.find(PUBLIC_LAB_FILTER).distinct('_id');
@@ -54,7 +60,7 @@ export const listLabs = async (q) => {
   const [labs, total] = await Promise.all([
     Lab.find(filter)
       .populate('owner', 'name email phone')
-      .select('-__v')
+      .select(PUBLIC_LAB_SELECT)
       .sort({ [sortField]: sortOrder })
       .skip(skip)
       .limit(lim),
@@ -102,7 +108,7 @@ export const nearbyLabs = async ({ lat, lng, radius = 5000, minRating, sortBy = 
 
   pipeline.push({ $skip: (parseInt(page) - 1) * parseInt(limit) });
   pipeline.push({ $limit: parseInt(limit) });
-  pipeline.push({ $project: { __v: 0, matchingTests: 0 } });
+  pipeline.push({ $project: { ...PUBLIC_LAB_PROJECT, matchingTests: 0 } });
   const labs = await Lab.aggregate(pipeline);
   return { labs, count: labs.length };
 };
@@ -112,8 +118,7 @@ export const getLab = async (id) => {
   const [lab, dist, settings] = await Promise.all([
     Lab.findOne({ _id: id, ...PUBLIC_LAB_FILTER })
       .populate('owner', 'name email phone')
-      // Internal billing/review data is not for patients.
-      .select('-__v -commissionRate -kyc -payoutBank -bookingsPausedForDues'),
+      .select(PUBLIC_LAB_SELECT),
     Review.aggregate([
       { $match: { lab: new mongoose.Types.ObjectId(id) } },
       { $group: { _id: '$rating', count: { $sum: 1 } } },

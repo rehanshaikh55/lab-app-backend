@@ -75,6 +75,8 @@ export const Errors = {
     new DomainError('LAB_NOT_ACCEPTING_BOOKINGS', 409, detail || 'This lab is not accepting bookings right now'),
   PAYMENT_METHOD_UNAVAILABLE: (detail) =>
     new DomainError('PAYMENT_METHOD_UNAVAILABLE', 409, detail || 'This payment method is not available'),
+  LAB_UNDER_REVIEW: () =>
+    new DomainError('LAB_UNDER_REVIEW', 409, "Your lab is under review. You can edit it again once we've finished."),
   ONBOARDING_INCOMPLETE: (missing) =>
     new DomainError('ONBOARDING_INCOMPLETE', 422, `Complete these before submitting: ${missing.join(', ')}`, '/partner/lab/submit', { missing }),
   CANCELLATION_FEE_APPLICABLE: (detail) =>

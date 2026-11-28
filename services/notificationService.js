@@ -61,6 +61,14 @@ export const notify = async ({ userId, event, title, body, data }) => {
   return doc;
 };
 
+// In-app/push notification to every Labzy admin user (role ADMIN). Throws on lookup failure;
+// callers that must not fail decide how to log it.
+export const notifyAdmins = async ({ event, title, body, data }) => {
+  const admins = await User.find({ roles: 'ADMIN' }).select('_id').lean();
+  for (const admin of admins) await notify({ userId: admin._id, event, title, body, data });
+  return admins.length;
+};
+
 const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
 

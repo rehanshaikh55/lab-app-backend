@@ -11,7 +11,7 @@ import PlatformSettings from '../models/platformSettings.js';
 import { invalidatePlatformSettingsCache } from '../services/platformSettingsService.js';
 
 let app, owner, ownerToken, customerToken, receptionistToken, uploadMock;
-let approveLab, rejectLab, backfillLabOnboarding;
+let approveLab, rejectLab, backfillLabOnboarding, LabChangeLog;
 
 const ERR = (code) => `https://labzy.in/errors/${code}`;
 
@@ -88,6 +88,7 @@ before(async () => {
   app = await setupTestApp();
   ({ approveLab, rejectLab } = await import('../services/adminFinanceService.js'));
   ({ backfillLabOnboarding } = await import('../scripts/backfillLabOnboarding.js'));
+  ({ default: LabChangeLog } = await import('../models/labChangeLog.js'));
 });
 after(async () => { mock.restoreAll(); await teardownTestApp(app); });
 
@@ -95,6 +96,8 @@ beforeEach(async () => {
   await Promise.all([
     User.deleteMany({}), Lab.deleteMany({}), Test.deleteMany({}),
     Notification.deleteMany({}), PlatformSettings.deleteMany({}),
+    // Append-only model: Mongoose refuses deletes, so tests reset it through the driver.
+    LabChangeLog.collection.deleteMany({}),
   ]);
   invalidatePlatformSettingsCache();
   const passwordHash = await bcrypt.hash('pass123', 12);
@@ -365,4 +368,136 @@ test('backfill marks legacy labs APPROVED + verified, is idempotent, and dry-run
   assert.equal(second.modified, 0);
   const after = await Lab.collection.find({ name: /^Legacy/ }).toArray();
   assert.deepEqual(after.map((l) => [l.onboardingStatus, l.isVerified]), legacy.map((l) => [l.onboardingStatus, l.isVerified]));
+});
+
+// ---- Fix round 1 --------------------------------------------------------------------------
+
+const HIDDEN = ['kyc', 'commissionRate', 'payoutBank', 'bookingsPausedForDues'];
+
+test('public lab list, nearby and detail never expose billing or KYC fields', async () => {
+  const lab = await approvedLab();
+  await Lab.updateOne({ _id: lab._id }, { commissionRate: 0.1, payoutBank: { accountName: 'S', accountNumber: '123', ifsc: 'HDFC0001' } });
+
+  const list = await call('GET', '/api/labs', customerToken);
+  assert.equal(list.statusCode, 200);
+  const nearby = await call('GET', `/api/labs/nearby?lat=${NEW_LAB.location.lat}&lng=${NEW_LAB.location.lng}`, customerToken);
+  assert.equal(nearby.statusCode, 200);
+  const detail = await call('GET', `/api/labs/${lab._id}`, customerToken);
+  assert.equal(detail.statusCode, 200);
+
+  const items = [...list.json().labs, ...nearby.json().labs, detail.json().lab];
+  assert.equal(items.length, 3);
+  for (const item of items) {
+    assert.equal(item.name, 'Sunrise Diagnostics');
+    for (const key of HIDDEN) assert.equal(key in item, false, `${key} leaked`);
+  }
+});
+
+const UNDER_REVIEW = "Your lab is under review. You can edit it again once we've finished.";
+
+test('a SUBMITTED lab refuses every owner edit with 409 LAB_UNDER_REVIEW', async () => {
+  const lab = await completeDraft();
+  assert.equal((await call('POST', '/api/partner/lab/submit', ownerToken, { labId: lab._id })).statusCode, 200);
+  const before = (await Lab.findById(lab._id)).toObject();
+
+  const responses = [
+    await call('PUT', '/api/partner/lab', ownerToken, { labId: lab._id, payload: { name: 'Changed Name' } }),
+    await call('PUT', '/api/partner/lab/hours', ownerToken, { labId: lab._id, payload: { slotMatrix: { maxBookingsPerSlot: 9 } } }),
+    await call('PUT', '/api/partner/lab/policy', ownerToken, { labId: lab._id, payload: { cancellationFee: 99 } }),
+    await call('PUT', '/api/partner/lab/payment', ownerToken, { labId: lab._id, payload: { upiId: 'other@okaxis' } }),
+    await uploadKyc(lab._id, multipart({ type: 'PAN', file: { name: 'pan.pdf', type: 'application/pdf', data: PDF } })),
+  ];
+  for (const res of responses) {
+    assert.equal(res.statusCode, 409, res.body);
+    assert.equal(res.json().type, ERR('LAB_UNDER_REVIEW'));
+    assert.equal(res.json().detail, UNDER_REVIEW);
+  }
+  const after = await Lab.findById(lab._id);
+  assert.equal(after.name, before.name);
+  assert.equal(after.upiId, before.upiId);
+  assert.equal(after.slotMatrix.maxBookingsPerSlot, before.slotMatrix.maxBookingsPerSlot);
+  assert.equal(after.policy.cancellationFee, before.policy.cancellationFee);
+  assert.equal(after.kyc.documents.length, before.kyc.documents.length);
+  assert.equal(uploadMock.mock.callCount(), 1, 'only the licence uploaded before submit');
+});
+
+test('changing upiId on an APPROVED lab logs the change and notifies admins; the lab stays live', async () => {
+  const admin = await User.create({ name: 'Ops', email: 'onb-admin@x.com', roles: ['ADMIN'] });
+  const lab = await approvedLab();
+
+  const res = await call('PUT', '/api/partner/lab/payment', ownerToken, { labId: lab._id, payload: { upiId: 'new.account@okicici', upiName: 'Sunrise Diagnostics' } });
+  assert.equal(res.statusCode, 200, res.body);
+
+  const rows = await LabChangeLog.find({ lab: lab._id }).lean();
+  assert.equal(rows.length, 1, 'upiName was unchanged, so only upiId is logged');
+  assert.equal(rows[0].field, 'upiId');
+  assert.equal(rows[0].from, 'sunrise.lab@okhdfc');
+  assert.equal(rows[0].to, 'new.account@okicici');
+  assert.equal(String(rows[0].changedBy), String(owner._id));
+  assert.ok(rows[0].createdAt instanceof Date);
+
+  const notif = await Notification.findOne({ user: admin._id, event: 'LAB_DETAILS_CHANGED' });
+  assert.ok(notif, 'admin should be notified');
+  assert.match(notif.body, /upiId/);
+
+  const row = await Lab.findById(lab._id);
+  assert.equal(row.onboardingStatus, 'APPROVED');
+  assert.equal(row.upiId, 'new.account@okicici');
+  const list = await call('GET', '/api/labs', customerToken);
+  assert.deepEqual(list.json().labs.map((l) => l._id), [String(lab._id)]);
+});
+
+test('APPROVED lab profile changes log one row per changed tracked field; unchanged values log nothing', async () => {
+  await User.create({ name: 'Ops', email: 'onb-admin@x.com', roles: ['ADMIN'] });
+  const lab = await approvedLab();
+
+  // Same values as today, plus an untracked field: no rows.
+  const same = await call('PUT', '/api/partner/lab', ownerToken, { labId: lab._id, payload: { name: NEW_LAB.name, address: { city: 'Bengaluru' }, location: NEW_LAB.location, description: 'New text' } });
+  assert.equal(same.statusCode, 200);
+  const samePay = await call('PUT', '/api/partner/lab/payment', ownerToken, { labId: lab._id, payload: { upiId: 'sunrise.lab@okhdfc' } });
+  assert.equal(samePay.statusCode, 200);
+  assert.equal(await LabChangeLog.countDocuments({ lab: lab._id }), 0);
+  assert.equal(await Notification.countDocuments({ event: 'LAB_DETAILS_CHANGED' }), 0);
+
+  const changed = await call('PUT', '/api/partner/lab', ownerToken, { labId: lab._id, payload: { name: 'Sunrise Labs', address: { city: 'Mysuru' }, location: { lat: 12.3, lng: 76.6 } } });
+  assert.equal(changed.statusCode, 200);
+  const rows = await LabChangeLog.find({ lab: lab._id }).sort({ field: 1 }).lean();
+  assert.deepEqual(rows.map((r) => r.field), ['address', 'location', 'name']);
+  const address = rows.find((r) => r.field === 'address');
+  assert.equal(address.from.city, 'Bengaluru');
+  assert.equal(address.to.city, 'Mysuru');
+  assert.equal(address.to.line1, '12 MG Road');
+  assert.deepEqual(rows.find((r) => r.field === 'location').to, { lat: 12.3, lng: 76.6 });
+  assert.equal((await Lab.findById(lab._id)).onboardingStatus, 'APPROVED');
+});
+
+test('DRAFT and REJECTED edits write no change log', async () => {
+  const lab = await completeDraft(); // sets name, hours and UPI while DRAFT
+  await call('PUT', '/api/partner/lab', ownerToken, { labId: lab._id, payload: { name: 'Draft Rename' } });
+  await call('POST', '/api/partner/lab/submit', ownerToken, { labId: lab._id });
+  await rejectLab({ labId: lab._id, adminId: owner._id, note: 'Blurry licence' });
+  assert.equal((await call('PUT', '/api/partner/lab/payment', ownerToken, { labId: lab._id, payload: { upiId: 'fixed@okaxis' } })).statusCode, 200);
+  assert.equal(await LabChangeLog.countDocuments({}), 0);
+});
+
+test('an admin notification failure never fails an APPROVED lab edit', async () => {
+  await User.create({ name: 'Ops', email: 'onb-admin@x.com', roles: ['ADMIN'] });
+  const lab = await approvedLab();
+  const findMock = mock.method(User, 'find', () => { throw new Error('boom'); });
+  try {
+    const res = await call('PUT', '/api/partner/lab/payment', ownerToken, { labId: lab._id, payload: { upiId: 'after.fail@okaxis' } });
+    assert.equal(res.statusCode, 200);
+  } finally {
+    findMock.mock.restore();
+  }
+  assert.equal(await LabChangeLog.countDocuments({ lab: lab._id, field: 'upiId' }), 1);
+});
+
+test('LabChangeLog is append-only', async () => {
+  const row = await LabChangeLog.create({ lab: owner._id, field: 'upiId', from: 'a@okaxis', to: 'b@okaxis', changedBy: owner._id });
+  await assert.rejects(LabChangeLog.updateOne({ _id: row._id }, { to: 'c@okaxis' }), /append-only/);
+  await assert.rejects(LabChangeLog.deleteOne({ _id: row._id }), /append-only/);
+  row.to = 'c@okaxis';
+  await assert.rejects(row.save(), /append-only/);
+  assert.equal((await LabChangeLog.findById(row._id)).to, 'b@okaxis');
 });
