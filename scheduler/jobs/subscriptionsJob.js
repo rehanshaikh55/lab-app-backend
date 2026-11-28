@@ -69,7 +69,7 @@ export const runSubscriptionsJob = async ({ now = new Date(), log } = {}) => {
           const lab = await Lab.findOne({ _id: claimed.lab, ...PUBLIC_LAB_FILTER });
           if (!lab) {
             // Unapproved / paused-for-dues / inactive lab: don't book. Recorded as SKIPPED (the pattern
-            // used for other intentionally-not-booked occurrences) and the sub is not advanced.
+            // used for other intentionally-not-booked occurrences) and the sub advances to its next cycle.
             await SubscriptionOccurrence.create({ subscription: claimed._id, scheduledFor: claimed.nextBookingDate,
               state: 'SKIPPED', reason: 'Lab is not accepting bookings' });
             // Advance like a successful occurrence so the next cycle is attempted (otherwise the
