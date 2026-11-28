@@ -1,14 +1,18 @@
 export class DomainError extends Error {
-  constructor(code, status, detail, instance = '/') {
+  // `extensions` are extra RFC 7807 members merged into the body (e.g. `missing` for
+  // ONBOARDING_INCOMPLETE). They can never override the standard members.
+  constructor(code, status, detail, instance = '/', extensions = undefined) {
     super(detail);
     this.code = code;
     this.statusCode = status;
     this.detail = detail;
     this.instance = instance;
+    this.extensions = extensions;
   }
 
   toRFC7807() {
     return {
+      ...this.extensions,
       type: `https://labzy.in/errors/${this.code}`,
       title: this.code.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
       status: this.statusCode,
@@ -71,6 +75,8 @@ export const Errors = {
     new DomainError('LAB_NOT_ACCEPTING_BOOKINGS', 409, detail || 'This lab is not accepting bookings right now'),
   PAYMENT_METHOD_UNAVAILABLE: (detail) =>
     new DomainError('PAYMENT_METHOD_UNAVAILABLE', 409, detail || 'This payment method is not available'),
+  ONBOARDING_INCOMPLETE: (missing) =>
+    new DomainError('ONBOARDING_INCOMPLETE', 422, `Complete these before submitting: ${missing.join(', ')}`, '/partner/lab/submit', { missing }),
   CANCELLATION_FEE_APPLICABLE: (detail) =>
     new DomainError('CANCELLATION_FEE_APPLICABLE', 200, detail || 'Cancellation fee applies'),
 };

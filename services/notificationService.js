@@ -2,6 +2,7 @@ import User from '../models/user.js';
 import Notification from '../models/notification.js';
 import { FCM_ENABLED } from '../config/env.js';
 import { initFirebase } from '../config/firebase.js';
+import { brevoTransport } from '../integrations/email/brevo.js';
 
 // userId -> Set<socket>
 const sockets = new Map();
@@ -58,6 +59,21 @@ export const notify = async ({ userId, event, title, body, data }) => {
   broadcast(userId, doc ? { id: doc._id.toString(), ...payload } : payload);
   await sendPush(userId, title, body, data);
   return doc;
+};
+
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+
+// Emails a user through Brevo (the provider that works on Render, which blocks SMTP).
+// Returns false when no provider is configured or the user has no email; throws on send
+// failure — callers that must not fail decide how to log it.
+export const emailUser = async ({ userId, subject, text, html }) => {
+  const apiKey = process.env.BREVO_API_KEY;
+  if (!apiKey) return false;
+  const user = await User.findById(userId).select('email');
+  if (!user?.email) return false;
+  await brevoTransport(apiKey).sendMail({ to: user.email, subject, text, html: html || `<p>${escapeHtml(text)}</p>` });
+  return true;
 };
 
 const STATUS_COPY = {

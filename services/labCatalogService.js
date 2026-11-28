@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import { Errors } from '../common/errors.js';
 import { weekdayName } from './_shared/slotTime.js';
 import { expand } from './searchSynonymService.js';
+import { getPlatformSettings } from './platformSettingsService.js';
 
 // Labs visible to patients: active, approved by Labzy, and not paused for unpaid dues.
 export const PUBLIC_LAB_FILTER = { isActive: true, onboardingStatus: 'APPROVED', bookingsPausedForDues: { $ne: true } };
@@ -107,17 +108,29 @@ export const nearbyLabs = async ({ lat, lng, radius = 5000, minRating, sortBy = 
 };
 
 export const getLab = async (id) => {
-  const [lab, dist] = await Promise.all([
-    Lab.findOne({ _id: id, ...PUBLIC_LAB_FILTER }).populate('owner', 'name email phone').select('-__v'),
+  if (!mongoose.isValidObjectId(id)) throw Errors.NOT_FOUND('Lab', `/labs/${id}`);
+  const [lab, dist, settings] = await Promise.all([
+    Lab.findOne({ _id: id, ...PUBLIC_LAB_FILTER })
+      .populate('owner', 'name email phone')
+      // Internal billing/review data is not for patients.
+      .select('-__v -commissionRate -kyc -payoutBank -bookingsPausedForDues'),
     Review.aggregate([
       { $match: { lab: new mongoose.Types.ObjectId(id) } },
       { $group: { _id: '$rating', count: { $sum: 1 } } },
     ]),
+    getPlatformSettings(),
   ]);
   if (!lab) throw Errors.NOT_FOUND('Lab', `/labs/${id}`);
   const ratingDistribution = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   for (const d of dist) ratingDistribution[d._id] = d.count;
-  return { ...lab.toObject(), ratingDistribution };
+  // What the patient app needs to show how to pay before a booking exists.
+  const payment = {
+    upiId: lab.upiId || null,
+    upiName: lab.upiName || null,
+    convenienceFee: settings.convenienceFee,
+    acceptsUpi: !!lab.upiId,
+  };
+  return { ...lab.toObject(), ratingDistribution, payment };
 };
 
 export const getLabTests = async (id) => {

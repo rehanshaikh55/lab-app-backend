@@ -167,19 +167,41 @@ test('POST /api/me/lab-watches creates a watch; GET /api/me/recent-searches retu
   assert.equal(searches[0].value, 'mine');
 });
 
-test('a lab activating within a watch radius produces exactly one LAB_JOINED_NEARBY notification', async () => {
-  await app.inject({
-    method: 'POST', url: '/api/me/lab-watches',
-    headers: { authorization: `Bearer ${token}` },
-    payload: { lat: CENTER.lat, lng: CENTER.lng, radiusMeters: 3000 },
+const watchCenter = () => app.inject({
+  method: 'POST', url: '/api/me/lab-watches',
+  headers: { authorization: `Bearer ${token}` },
+  payload: { lat: CENTER.lat, lng: CENTER.lng, radiusMeters: 3000 },
+});
+
+test('creating a DRAFT lab within a watch radius sends no LAB_JOINED_NEARBY', async () => {
+  await watchCenter();
+  const own = await createOwner();
+  const lab = await Lab.create({
+    owner: own._id, name: 'Draft Nearby Lab',
+    location: { type: 'Point', coordinates: [77.5946, 12.9720] },
+    isActive: true,
   });
+  assert.equal(lab.onboardingStatus, 'DRAFT');
+  lab.name = 'Draft Nearby Lab (renamed)';
+  await lab.save();
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(await Notification.countDocuments({ user: user._id, event: 'LAB_JOINED_NEARBY' }), 0);
+  assert.equal((await LabWatch.findOne({ user: user._id })).notifiedAt, null);
+});
+
+test('a lab being approved within a watch radius produces exactly one LAB_JOINED_NEARBY notification', async () => {
+  await watchCenter();
 
   const own = await createOwner();
-  await Lab.create({ onboardingStatus:'APPROVED',
+  const lab = await Lab.create({ onboardingStatus: 'SUBMITTED',
     owner: own._id, name: 'New Nearby Lab',
     location: { type: 'Point', coordinates: [77.5946, 12.9720] }, // well within 3000m
     isActive: true,
   });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(await Notification.countDocuments({ user: user._id, event: 'LAB_JOINED_NEARBY' }), 0, 'not public yet');
+  lab.onboardingStatus = 'APPROVED';
+  await lab.save();
 
   // The post-save hook is fire-and-forget; poll briefly for the notification to land.
   let notif = null;
@@ -193,7 +215,7 @@ test('a lab activating within a watch radius produces exactly one LAB_JOINED_NEA
   const watch = await LabWatch.findOne({ user: user._id });
   assert.ok(watch.notifiedAt, 'watch.notifiedAt should be set after notifying');
 
-  // A second lab activating nearby must not re-notify the already-notified watch.
+  // A second lab going live nearby must not re-notify the already-notified watch.
   await Lab.create({ onboardingStatus:'APPROVED',
     owner: own._id, name: 'Second New Lab',
     location: { type: 'Point', coordinates: [77.5946, 12.9720] },

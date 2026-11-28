@@ -60,6 +60,7 @@ const labSchema = new mongoose.Schema({
     }],
     submittedAt: { type: Date },
     reviewedAt:  { type: Date },
+    reviewedBy:  { type: mongoose.Schema.Types.ObjectId }, // the admin who approved/rejected
     reviewNote:  { type: String },
   },
   bookingsPausedForDues: { type: Boolean, default: false },
@@ -85,10 +86,14 @@ labSchema.index({ location: '2dsphere' });
 labSchema.index({ owner: 1, isActive: 1 });
 
 // PRD §6.2 — "Notify me when a lab joins near me" (empty-state action). A synchronous post-save
-// hook was chosen over a scheduled job: lab activations are low-frequency writes (not a hot
-// path), and users expect the notification promptly rather than on the next poll cycle. To avoid
+// hook was chosen over a scheduled job: a lab going live is a low-frequency write (not a hot
+// path), and users expect the notification promptly rather than on the next poll cycle.
+// "Joined" means "just became visible to patients" (see PUBLIC_LAB_FILTER in
+// labCatalogService): APPROVED + isActive + not paused for dues. In practice that is the moment
+// an admin approves it (approveLab saves the document so this hook runs); creating a DRAFT lab —
+// which is isActive:true but hidden — must not notify anyone. To avoid
 // firing on every unrelated save (e.g. rating updates), we capture the "did this save just make
-// the lab active" transition in pre('save') — `isModified()`/`isNew` are unreliable to read in
+// the lab public" transition in pre('save') — `isModified()`/`isNew` are unreliable to read in
 // post('save') because Mongoose resets the modified-paths tracking before post hooks run — and
 // stash it on `$locals` for the post hook to read. The post hook does not await
 // `notifyLabWatchers`, so a notification failure (or a slow geo query) never blocks or fails the
@@ -102,12 +107,16 @@ labSchema.index({ owner: 1, isActive: 1 });
 // here would race that setup and could freeze those env-derived constants as `undefined` for the
 // whole process. The dynamic import defers evaluation until a lab is actually saved, by which
 // point env vars are always set.
+const VISIBILITY_PATHS = ['onboardingStatus', 'isActive', 'bookingsPausedForDues'];
+const isPublic = (lab) => lab.onboardingStatus === 'APPROVED' && lab.isActive && !lab.bookingsPausedForDues;
+
 labSchema.pre('save', function () {
-  this.$locals.justActivated = this.isNew ? this.isActive : (this.isModified('isActive') && this.isActive);
+  this.$locals.justBecamePublic = isPublic(this)
+    && (this.isNew || VISIBILITY_PATHS.some((p) => this.isModified(p)));
 });
 
 labSchema.post('save', function (doc) {
-  if (!doc.$locals.justActivated) return;
+  if (!doc.$locals.justBecamePublic) return;
   import('../services/discoveryService.js')
     .then(({ notifyLabWatchers }) => notifyLabWatchers(doc))
     .catch(() => { /* never block/fail a lab save on notification errors */ });
