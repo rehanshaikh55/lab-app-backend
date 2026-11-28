@@ -72,6 +72,10 @@ export const runSubscriptionsJob = async ({ now = new Date(), log } = {}) => {
             // used for other intentionally-not-booked occurrences) and the sub is not advanced.
             await SubscriptionOccurrence.create({ subscription: claimed._id, scheduledFor: claimed.nextBookingDate,
               state: 'SKIPPED', reason: 'Lab is not accepting bookings' });
+            // Advance like a successful occurrence so the next cycle is attempted (otherwise the
+            // SKIPPED row would block this subscription forever via the `exists` check).
+            claimed.nextBookingDate = nextBookingDate(claimed.nextBookingDate, claimed.frequency, claimed.customIntervalDays);
+            claimed.lastRunAt = now;
             claimed.lockedAt = null;
             await claimed.save();
             continue;

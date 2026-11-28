@@ -207,3 +207,21 @@ test('catalog tests and quotes exclude paused or unapproved labs', async () => {
     assert.equal((await get('/api/catalog/quote', { method:'POST', payload:{ codes:['CBC'] } })).json().labs.length, 0);
   }
 });
+
+test('subscription job: after a paused-lab SKIP the next cycle books once the lab is unpaused', async () => {
+  await Lab.updateOne({ _id: lab._id }, { bookingsPausedForDues: true });
+  const { sub, now } = await dueSub();
+  const firstDue = sub.nextBookingDate;
+  await runSubscriptionsJob({ now });
+  assert.equal(await Booking.countDocuments({}), 0);
+  const after = await Subscription.findById(sub._id);
+  assert.ok(after.nextBookingDate > firstDue, 'nextBookingDate should advance');
+  assert.ok(after.lastRunAt);
+
+  await Lab.updateOne({ _id: lab._id }, { bookingsPausedForDues: false });
+  const later = new Date(after.nextBookingDate.getTime() - 24 * 3600 * 1000);
+  await runSubscriptionsJob({ now: later });
+  const b = await Booking.findOne({ subscription: sub._id });
+  assert.ok(b, 'expected a booking on the next cycle');
+  assert.equal(b.totalAmount, 1029);
+});
