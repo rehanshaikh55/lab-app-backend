@@ -10,6 +10,7 @@ import { assertTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
 import { toPartnerBooking } from './_shared/partnerBooking.js';
 import { getPartnerLab } from './partnerLabService.js';
+import * as ledgerService from './ledgerService.js';
 import { releaseSlot } from './slotCapacityService.js';
 import { linkReport as linkReportDoc } from './reportService.js';
 import { notifyBookingStatus } from './notificationService.js';
@@ -160,6 +161,14 @@ const advance = async ({ user, labId, bookingId, toStatus, allowedFrom }) => {
 
 export const markCollected  = (args) => advance({ ...args, toStatus: 'COLLECTED',  allowedFrom: ['CONFIRMED'] });
 export const markProcessing = (args) => advance({ ...args, toStatus: 'PROCESSING', allowedFrom: ['COLLECTED'] });
+
+// Lab confirms what the patient paid. Same branch scoping as every partner booking lookup
+// ({ _id, lab }): a booking of another branch is a 404.
+export const recordPaymentReceived = async ({ user, labId, bookingId, amount, method }) => {
+  const lab = await getPartnerLab({ user, labId });
+  const booking = await ledgerService.recordPaymentReceived({ lab, bookingId, amount, method, actor: user });
+  return toPartnerBooking(booking);
+};
 
 export const reassignAssistant = async ({ user, labId, bookingId, assistantId }) => {
   const { lab, booking } = await findPartnerBooking({ user, labId, bookingId }, `/partner/bookings/${bookingId}`);

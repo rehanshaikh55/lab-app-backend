@@ -53,6 +53,16 @@ export const markCollected = asyncHandler(async (req, reply) =>
     }),
   }));
 
+export const recordPaymentReceived = asyncHandler(async (req, reply) =>
+  reply.code(200).send({
+    booking: await partnerService.recordPaymentReceived({
+      ...partnerCtx(req),
+      bookingId: req.params.id,
+      amount: req.body.amount,
+      method: req.body.method,
+    }),
+  }));
+
 export const markProcessing = asyncHandler(async (req, reply) =>
   reply.code(200).send({
     booking: await partnerService.markProcessing({

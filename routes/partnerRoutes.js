@@ -10,6 +10,7 @@ import {
   rejectBooking,
   markCollected,
   markProcessing,
+  recordPaymentReceived,
   reassignAssistant,
   uploadReport,
   linkReport,
@@ -87,6 +88,24 @@ export const partnerRoutes = async (fastify) => {
     ...staffAuth,
     schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
   }, markProcessing);
+
+  fastify.post('/partner/bookings/:id/payment-received', {
+    ...staffAuth,
+    schema: {
+      params: idParams,
+      body: {
+        type: 'object',
+        required: ['amount', 'method'],
+        properties: {
+          amount: { type: 'number', exclusiveMinimum: 0 },
+          method: { type: 'string', enum: ['CASH', 'UPI', 'CARD'] },
+        },
+        // Unknown keys are a 400 rather than silently stripped (see PUT /partner/assistants/:id).
+        propertyNames: { enum: ['amount', 'method'] },
+        additionalProperties: false,
+      },
+    },
+  }, recordPaymentReceived);
 
   fastify.post('/partner/bookings/:id/reassign', {
     ...staffAuth,
