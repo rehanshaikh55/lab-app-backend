@@ -8,6 +8,7 @@ import { findSlot } from '../../services/_shared/slotIntelligence.js';
 import { nextBookingDate } from '../../services/subscriptionService.js';
 import { priceBooking } from '../../services/_shared/pricing.js';
 import { resolveCart } from '../../services/bookingService.js';
+import { PUBLIC_LAB_FILTER } from '../../services/labCatalogService.js';
 import { notify } from '../../services/notificationService.js';
 
 const REMINDER_LOOKAHEAD = 7 * 24 * 3600 * 1000;
@@ -65,12 +66,21 @@ export const runSubscriptionsJob = async ({ now = new Date(), log } = {}) => {
           await notify({ userId: claimed.user, event: 'SUBSCRIPTION_NO_SLOT',
             title: 'No slot for your recurring test', body: 'Open the app to book manually.' });
         } else {
-          const lab = await Lab.findById(claimed.lab);
-          await reserveSlot({ labId: claimed.lab, scheduledDate: found.date, slotStart: found.slot.start,
-            maxPerSlot: lab?.slotMatrix?.maxBookingsPerSlot || 5 });
+          const lab = await Lab.findOne({ _id: claimed.lab, ...PUBLIC_LAB_FILTER });
+          if (!lab) {
+            // Unapproved / paused-for-dues / inactive lab: don't book. Recorded as SKIPPED (the pattern
+            // used for other intentionally-not-booked occurrences) and the sub is not advanced.
+            await SubscriptionOccurrence.create({ subscription: claimed._id, scheduledFor: claimed.nextBookingDate,
+              state: 'SKIPPED', reason: 'Lab is not accepting bookings' });
+            claimed.lockedAt = null;
+            await claimed.save();
+            continue;
+          }
           const collectionType = claimed.collectionType || 'IN_LAB';
           const cart = await resolveCart({ labId: claimed.lab, testIds: [claimed.test] });
           const pricing = await priceBooking({ lab, cart, collectionType });
+          await reserveSlot({ labId: claimed.lab, scheduledDate: found.date, slotStart: found.slot.start,
+            maxPerSlot: lab?.slotMatrix?.maxBookingsPerSlot || 5 });
           const code = await generateCode();
           const booking = await Booking.create({
             user: claimed.user, lab: claimed.lab, tests: [claimed.test], subscription: claimed._id,

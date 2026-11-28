@@ -9,6 +9,7 @@ import Booking from '../models/booking.js';
 import Subscription from '../models/subscription.js';
 import SubscriptionOccurrence from '../models/subscriptionOccurrence.js';
 import PlatformSettings from '../models/platformSettings.js';
+import SlotCapacity from '../models/slotCapacity.js';
 import { invalidatePlatformSettingsCache } from '../services/platformSettingsService.js';
 
 let app, token, lab, testDoc, runSubscriptionsJob;
@@ -30,7 +31,7 @@ after(async () => { await teardownTestApp(app); });
 beforeEach(async () => {
   await Promise.all([
     User.deleteMany({}), Lab.deleteMany({}), Test.deleteMany({}), Booking.deleteMany({}),
-    Subscription.deleteMany({}), SubscriptionOccurrence.deleteMany({}), PlatformSettings.deleteMany({}),
+    Subscription.deleteMany({}), SubscriptionOccurrence.deleteMany({}), PlatformSettings.deleteMany({}), SlotCapacity.deleteMany({}),
   ]);
   invalidatePlatformSettingsCache();
   const owner = await User.create({ name:'Owner', email:'o@x.com', roles:['LAB_OWNER'] });
@@ -139,4 +140,70 @@ test('subscription occurrence booking is priced from current lab prices, not 0',
   assert.ok(b, 'expected an auto-booked occurrence');
   assert.equal(b.totalAmount, 1029);
   assert.equal(b.pricing.commission, 150);
+});
+
+// ---- fix round 1 ----
+const dueSub = async (extra = {}) => {
+  const user = await User.findOne({ email: 'c@x.com' });
+  const now = new Date();
+  const sub = await Subscription.create({
+    user: user._id, lab: lab._id, test: testDoc._id, frequency: 'MONTHLY',
+    approvalMode: 'AUTO_PAY', collectionType: 'IN_LAB',
+    nextBookingDate: new Date(now.getTime() + 24 * 3600 * 1000), ...extra,
+  });
+  return { sub, now };
+};
+
+test('subscription job: deactivated test leaves no slot reservation behind', async () => {
+  await Test.updateOne({ _id: testDoc._id }, { isActive: false });
+  const { now } = await dueSub();
+  await runSubscriptionsJob({ now });
+  assert.equal(await Booking.countDocuments({}), 0);
+  const held = await SlotCapacity.aggregate([{ $group: { _id: null, n: { $sum: '$count' } } }]);
+  assert.equal(held[0]?.n || 0, 0);
+});
+
+test('subscription job: paused or unapproved lab gets no booking; occurrence recorded as SKIPPED', async () => {
+  await Lab.updateOne({ _id: lab._id }, { bookingsPausedForDues: true });
+  const { sub, now } = await dueSub();
+  await runSubscriptionsJob({ now });
+  assert.equal(await Booking.countDocuments({}), 0);
+  const occ = await SubscriptionOccurrence.findOne({ subscription: sub._id });
+  assert.equal(occ.state, 'SKIPPED');
+  assert.match(occ.reason, /not accepting bookings/i);
+  assert.equal(await SlotCapacity.countDocuments({ count: { $gt: 0 } }), 0);
+});
+
+test('approveOccurrence on a paused lab throws LAB_NOT_ACCEPTING_BOOKINGS and creates no booking', async () => {
+  const { sub } = await dueSub({ approvalMode: 'APPROVE_EACH_TIME' });
+  const occ = await SubscriptionOccurrence.create({ subscription: sub._id, scheduledFor: sub.nextBookingDate, state: 'AWAITING_APPROVAL' });
+  await Lab.updateOne({ _id: lab._id }, { onboardingStatus: 'SUBMITTED' });
+  const res = await app.inject({ method:'POST', url:`/api/subscription-occurrences/${occ._id}/approve`,
+    headers:{ authorization:`Bearer ${token}` }, payload:{} });
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.json().type, 'https://labzy.in/errors/LAB_NOT_ACCEPTING_BOOKINGS');
+  assert.equal(await Booking.countDocuments({}), 0);
+});
+
+test('approveOccurrence with a deactivated test leaves no slot reservation', async () => {
+  const { sub } = await dueSub({ approvalMode: 'APPROVE_EACH_TIME' });
+  const occ = await SubscriptionOccurrence.create({ subscription: sub._id, scheduledFor: sub.nextBookingDate, state: 'AWAITING_APPROVAL' });
+  await Test.updateOne({ _id: testDoc._id }, { isActive: false });
+  const res = await app.inject({ method:'POST', url:`/api/subscription-occurrences/${occ._id}/approve`,
+    headers:{ authorization:`Bearer ${token}` }, payload:{} });
+  assert.equal(res.statusCode, 400);
+  assert.equal(await SlotCapacity.countDocuments({ count: { $gt: 0 } }), 0);
+});
+
+test('catalog tests and quotes exclude paused or unapproved labs', async () => {
+  await Test.updateOne({ _id: testDoc._id }, { catalogCode: 'CBC' });
+  const get = (url, opts = {}) => app.inject({ method: opts.method || 'GET', url, headers:{ authorization:`Bearer ${token}` }, payload: opts.payload });
+  assert.equal((await get('/api/catalog/tests')).json().items.length, 1);
+  assert.equal((await get('/api/catalog/quote', { method:'POST', payload:{ codes:['CBC'] } })).json().labs.length, 1);
+
+  for (const patch of [{ bookingsPausedForDues: true }, { onboardingStatus: 'SUBMITTED' }]) {
+    await Lab.updateOne({ _id: lab._id }, { bookingsPausedForDues: false, onboardingStatus: 'APPROVED', ...patch });
+    assert.equal((await get('/api/catalog/tests')).json().items.length, 0);
+    assert.equal((await get('/api/catalog/quote', { method:'POST', payload:{ codes:['CBC'] } })).json().labs.length, 0);
+  }
 });

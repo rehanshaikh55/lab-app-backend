@@ -8,6 +8,7 @@ import { generateCode } from './bookingCodeService.js';
 import { findSlot } from './_shared/slotIntelligence.js';
 import { priceBooking } from './_shared/pricing.js';
 import { resolveCart } from './bookingService.js';
+import { PUBLIC_LAB_FILTER } from './labCatalogService.js';
 
 export const nextBookingDate = (from, frequency, customIntervalDays) => {
   const d = new Date(from);
@@ -88,7 +89,8 @@ export const approveOccurrence = async ({ userId, occurrenceId }) => {
   if (!occ || occ.subscription.user.toString() !== userId.toString()) throw Errors.NOT_FOUND('Occurrence');
   if (occ.state !== 'AWAITING_APPROVAL') throw Errors.INVALID_SUBSCRIPTION_STATE('Occurrence is not awaiting approval');
   const sub = occ.subscription;
-  const lab = await Lab.findById(sub.lab);
+  const lab = await Lab.findOne({ _id: sub.lab, ...PUBLIC_LAB_FILTER });
+  if (!lab) throw Errors.LAB_NOT_ACCEPTING_BOOKINGS();
   const found = await findSlot({
     labId: sub.lab, date: occ.scheduledFor,
     windowStart: sub.preferredTimeWindow?.start || '09:00',
@@ -99,11 +101,11 @@ export const approveOccurrence = async ({ userId, occurrenceId }) => {
     await occ.save();
     throw Errors.SLOT_UNAVAILABLE('No slot available in your preferred window');
   }
-  await reserveSlot({ labId: sub.lab, scheduledDate: found.date, slotStart: found.slot.start,
-    maxPerSlot: lab?.slotMatrix?.maxBookingsPerSlot || 5 });
   const collectionType = sub.collectionType || 'IN_LAB';
   const cart = await resolveCart({ labId: sub.lab, testIds: [sub.test] });
   const pricing = await priceBooking({ lab, cart, collectionType });
+  await reserveSlot({ labId: sub.lab, scheduledDate: found.date, slotStart: found.slot.start,
+    maxPerSlot: lab?.slotMatrix?.maxBookingsPerSlot || 5 });
   const code = await generateCode();
   const booking = await Booking.create({
     user: sub.user, lab: sub.lab, tests: [sub.test], subscription: sub._id,

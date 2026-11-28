@@ -1,6 +1,7 @@
 import Lab from '../models/lab.js';
 import Test from '../models/test.js';
 import { expand } from './searchSynonymService.js';
+import { PUBLIC_LAB_FILTER } from './labCatalogService.js';
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -27,7 +28,7 @@ export const listCatalog = async (q = {}) => {
 
   if (q.lat !== undefined && q.lng !== undefined) {
     const labIds = await Lab.find({
-      isActive: true,
+      ...PUBLIC_LAB_FILTER,
       location: {
         $nearSphere: {
           $geometry: { type: 'Point', coordinates: [parseFloat(q.lng), parseFloat(q.lat)] },
@@ -37,7 +38,7 @@ export const listCatalog = async (q = {}) => {
     }).distinct('_id');
     testMatch.lab = { $in: labIds };
   } else {
-    testMatch.lab = { $in: await Lab.find({ isActive: true }).distinct('_id') };
+    testMatch.lab = { $in: await Lab.find(PUBLIC_LAB_FILTER).distinct('_id') };
   }
 
   const itemMatch = {};
@@ -92,11 +93,11 @@ export const quoteCart = async ({ codes, lat, lng, radius = 10000 }) => {
           distanceField: 'distanceMeters',
           maxDistance: parseInt(radius),
           spherical: true,
-          query: { isActive: true },
+          query: { ...PUBLIC_LAB_FILTER },
       } },
     ]);
   } else {
-    labs = await Lab.find({ isActive: true }).lean();
+    labs = await Lab.find(PUBLIC_LAB_FILTER).lean();
   }
   const labById = new Map(labs.map((l) => [String(l._id), l]));
 
