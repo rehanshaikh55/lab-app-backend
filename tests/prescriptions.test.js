@@ -114,7 +114,7 @@ test('note is truncated to 500 characters', async () => {
 
 test('partner report upload over 10 MB returns FILE_TOO_LARGE', async () => {
   const owner = await User.create({ name: 'Owner', email: 'rx-owner@x.com', roles: ['LAB_OWNER'], passwordHash: await bcrypt.hash('pass123', 12) });
-  await Lab.create({
+  await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name: 'Lab A', location: { type: 'Point', coordinates: [77.5, 12.9] },
     slotMatrix: { duration: 30, intervalMinutes: 30, maxBookingsPerSlot: 5 }, isActive: true, isVerified: true,
   });

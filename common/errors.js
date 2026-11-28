@@ -63,6 +63,10 @@ export const Errors = {
     new DomainError('RESCHEDULE_LIMIT_REACHED', 409, detail || 'No more reschedules allowed'),
   COUPON_INVALID: (detail) =>
     new DomainError('COUPON_INVALID', 400, detail || 'Coupon is not valid'),
+  LAB_NOT_ACCEPTING_BOOKINGS: (detail) =>
+    new DomainError('LAB_NOT_ACCEPTING_BOOKINGS', 409, detail || 'This lab is not accepting bookings right now'),
+  PAYMENT_METHOD_UNAVAILABLE: (detail) =>
+    new DomainError('PAYMENT_METHOD_UNAVAILABLE', 409, detail || 'This payment method is not available'),
   CANCELLATION_FEE_APPLICABLE: (detail) =>
     new DomainError('CANCELLATION_FEE_APPLICABLE', 200, detail || 'Cancellation fee applies'),
 };

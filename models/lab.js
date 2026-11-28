@@ -46,6 +46,28 @@ const labSchema = new mongoose.Schema({
   amenities:    [{ type: String }],
   isActive:     { type: Boolean, default: true },
   isVerified:   { type: Boolean, default: false },
+  commissionRate:       { type: Number, default: null },
+  upiId:                { type: String },
+  upiName:              { type: String },
+  onboardingStatus:     { type: String, enum: ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED'], default: 'DRAFT' },
+  kyc: {
+    documents: [{
+      type:   { type: String },
+      uri:    { type: String },
+      status: { type: String, enum: ['PENDING', 'OK', 'REJECTED'], default: 'PENDING' },
+      note:   { type: String },
+      _id: false,
+    }],
+    submittedAt: { type: Date },
+    reviewedAt:  { type: Date },
+    reviewNote:  { type: String },
+  },
+  bookingsPausedForDues: { type: Boolean, default: false },
+  payoutBank: {
+    accountName:   { type: String },
+    accountNumber: { type: String },
+    ifsc:          { type: String },
+  },
   policy: {
     responseSlaMinutes:        { type: Number, default: 120 }, // PRD §6.4 FR-10: 2 hours
     rescheduleCutoffHours:     { type: Number, default: 4 },   // PRD §6.4 FR-8

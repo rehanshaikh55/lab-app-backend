@@ -22,7 +22,7 @@ beforeEach(async () => {
     Booking.deleteMany({}), BookingEvent.deleteMany({}), SlotCapacity.deleteMany({}),
   ]);
   const owner = await User.create({ name:'Owner', email:'sla-owner@x.com', roles:['LAB_OWNER'], passwordHash: await bcrypt.hash('pass123',12) });
-  lab = await Lab.create({
+  lab = await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name:'SLA Lab',
     location:{ type:'Point', coordinates:[77.5,12.9] },
     slotMatrix:{ duration:30, intervalMinutes:30, maxBookingsPerSlot:1 },

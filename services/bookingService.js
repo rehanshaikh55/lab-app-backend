@@ -12,6 +12,9 @@ import { notifyBookingStatus } from './notificationService.js';
 import { generateCode } from './bookingCodeService.js';
 import { evaluateCoupon } from './couponService.js';
 import { connect as connectMaskedCall } from './maskedCallService.js';
+import { priceBooking } from './_shared/pricing.js';
+import { getPlatformSettings } from './platformSettingsService.js';
+import { PUBLIC_LAB_FILTER } from './labCatalogService.js';
 
 const HOLD_MS = 10 * 60 * 1000; // PRD §6.4 FR-5
 
@@ -21,7 +24,7 @@ const withTimeline = (b) => {
   return { ...obj, timeline: buildTimeline(obj.status) };
 };
 
-const resolveCart = async ({ labId, packageId, testIds }) => {
+export const resolveCart = async ({ labId, packageId, testIds }) => {
   if (packageId) {
     const HealthPackage = (await import('../models/healthPackage.js')).default;
     const pkg = await HealthPackage.findById(packageId).populate('tests');
@@ -62,9 +65,14 @@ const resolvePatient = (user, dependentId) => {
   };
 };
 
-export const createBooking = async ({ user, labId, testIds, packageId, scheduledDate, slot, collectionType, userAddressId, dependentId, paymentMethod = 'ONLINE', couponCode }) => {
+export const createBooking = async ({ user, labId, testIds, packageId, scheduledDate, slot, collectionType, userAddressId, dependentId, paymentMethod = 'PAY_AT_LAB', couponCode }) => {
   const lab = await Lab.findById(labId);
   if (!lab || !lab.isActive) throw Errors.NOT_FOUND('Lab', '/bookings');
+  if (!(await Lab.exists({ _id: labId, ...PUBLIC_LAB_FILTER }))) throw Errors.LAB_NOT_ACCEPTING_BOOKINGS();
+
+  const settings = await getPlatformSettings();
+  // Under LAB_COLLECTS there is no online payment; the shipped patient app may still send ONLINE.
+  if (settings.paymentMode === 'LAB_COLLECTS' && paymentMethod === 'ONLINE') paymentMethod = 'PAY_AT_LAB';
 
   const dayHours = lab.openingHours?.[weekdayName(scheduledDate)];
   if (!dayHours || dayHours.isClosed) throw Errors.LAB_CLOSED('Lab is closed on that day');
@@ -83,13 +91,6 @@ export const createBooking = async ({ user, labId, testIds, packageId, scheduled
   const maxPerSlot = lab.slotMatrix?.maxBookingsPerSlot || 5;
   const slotEnd = addMinutes(slot.start, duration);
 
-  let homeCollectionFee = 0;
-  if (collectionType === 'HOME') {
-    homeCollectionFee = lab.policy?.homeCollectionFee || 0;
-    const waiverThreshold = lab.policy?.homeCollectionWaiverAbove || 0;
-    if (waiverThreshold > 0 && cart.totalAmount >= waiverThreshold) homeCollectionFee = 0;
-  }
-
   let discountAmount = 0;
   let appliedCoupon = null;
   if (couponCode) {
@@ -97,6 +98,8 @@ export const createBooking = async ({ user, labId, testIds, packageId, scheduled
     discountAmount = result.discount;
     appliedCoupon = result.code;
   }
+
+  const pricing = await priceBooking({ lab, cart, collectionType, couponDiscount: discountAmount });
 
   await reserveSlot({ labId, scheduledDate, slotStart: slot.start, maxPerSlot });
 
@@ -112,8 +115,9 @@ export const createBooking = async ({ user, labId, testIds, packageId, scheduled
       collectionType,
       userAddress,
       patient,
-      totalAmount: cart.totalAmount - discountAmount + homeCollectionFee,
-      homeCollectionFee,
+      totalAmount: pricing.patientPays,
+      pricing,
+      homeCollectionFee: pricing.collectionFee,
       couponCode: appliedCoupon,
       discountAmount,
       slotHoldExpiry: new Date(Date.now() + HOLD_MS),

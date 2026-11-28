@@ -21,13 +21,13 @@ beforeEach(async () => {
   const owner = await User.create({ name: 'Owner', email: 'rv2-owner@x.com', roles: ['LAB_OWNER'], passwordHash: await bcrypt.hash('pass123', 12) });
   const otherOwner = await User.create({ name: 'Other Owner', email: 'rv2-other-owner@x.com', roles: ['LAB_OWNER'], passwordHash: await bcrypt.hash('pass123', 12) });
   await User.create({ name: 'Other Lab Owner Lab', email: 'rv2-other-owner-noop@x.com', roles: ['LAB_OWNER'], passwordHash: await bcrypt.hash('pass123', 12) });
-  await Lab.create({
+  await Lab.create({ onboardingStatus:'APPROVED',
     owner: otherOwner._id, name: 'Other Lab',
     location: { type: 'Point', coordinates: [77.6, 12.8] },
     slotMatrix: { duration: 30, intervalMinutes: 30, maxBookingsPerSlot: 5 },
     isActive: true, isVerified: true,
   });
-  lab = await Lab.create({
+  lab = await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name: 'Lab A',
     location: { type: 'Point', coordinates: [77.5, 12.9] },
     slotMatrix: { duration: 30, intervalMinutes: 30, maxBookingsPerSlot: 5 },

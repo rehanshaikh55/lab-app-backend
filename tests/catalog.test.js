@@ -23,7 +23,7 @@ after(async () => { await teardownTestApp(app); });
 beforeEach(async () => {
   await Promise.all([User.deleteMany({}), Lab.deleteMany({}), Test.deleteMany({})]);
   owner = await User.create({ name:'Owner', email:'o@x.com', roles:['LAB_OWNER'] });
-  lab = await Lab.create({
+  lab = await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name:'Lab A',
     location:{ type:'Point', coordinates:[77.5,12.9] },
     openingHours: openAllWeek,
@@ -68,12 +68,12 @@ test('backfillCatalog fills missing catalogCode/mrp and is idempotent', async ()
 
 // ---- GET /api/catalog/tests ----
 const seedCatalog = async () => {
-  const labB = await Lab.create({
+  const labB = await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name: 'Lab B',
     location: { type: 'Point', coordinates: [77.6, 13.5] }, // ~70 km from Lab A
     openingHours: openAllWeek, isActive: true, isVerified: true,
   });
-  const inactive = await Lab.create({
+  const inactive = await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name: 'Lab Off',
     location: { type: 'Point', coordinates: [77.5, 12.9] },
     openingHours: openAllWeek, isActive: false,

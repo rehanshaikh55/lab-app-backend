@@ -52,7 +52,25 @@ const bookingSchema = new mongoose.Schema({
   homeCollectionFee: { type: Number, default: 0 },
   couponCode:     { type: String, default: null },
   discountAmount: { type: Number, default: 0 },
-  paymentMethod:  { type: String, enum: ['ONLINE', 'PAY_AT_LAB'], default: 'ONLINE' },
+  paymentMethod:  { type: String, enum: ['ONLINE', 'PAY_AT_LAB', 'PAY_LAB_UPI'], default: 'PAY_AT_LAB' },
+  // Immutable pricing snapshot taken at booking time. Absent on legacy bookings.
+  pricing: {
+    labPrice:       { type: Number },
+    collectionFee:  { type: Number },
+    convenienceFee: { type: Number },
+    couponDiscount: { type: Number },
+    commissionRate: { type: Number },
+    commission:     { type: Number },
+    labEarns:       { type: Number },
+    owedToLabzy:    { type: Number },
+    patientPays:    { type: Number },
+  },
+  collectedPayment: {
+    amount:      { type: Number },
+    method:      { type: String, enum: ['CASH', 'UPI', 'CARD'] },
+    confirmedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    at:          { type: Date },
+  },
   reports: [{
     test:   { type: mongoose.Schema.Types.ObjectId, ref: 'Test' },
     report: { type: mongoose.Schema.Types.ObjectId, ref: 'Report' },

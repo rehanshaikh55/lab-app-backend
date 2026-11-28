@@ -45,12 +45,12 @@ beforeEach(async () => {
 
 test('GET /api/labs/nearby?sortBy=relevance ranks a farther, higher-rated lab above a closer, lower-rated one', async () => {
   const own = await createOwner();
-  await Lab.create({
+  await Lab.create({ onboardingStatus:'APPROVED',
     owner: own._id, name: 'Close Low Rating',
     location: { type: 'Point', coordinates: [77.5946, 12.9725] }, // ~100m from center
     rating: 1, isActive: true,
   });
-  await Lab.create({
+  await Lab.create({ onboardingStatus:'APPROVED',
     owner: own._id, name: 'Far High Rating',
     location: { type: 'Point', coordinates: [77.5946, 12.9896] }, // ~2000m from center
     rating: 5, isActive: true,
@@ -80,12 +80,12 @@ test('GET /api/labs/nearby?sortBy=relevance ranks a farther, higher-rated lab ab
 
 test('GET /api/labs/nearby?q=sugar only returns labs with a test matching an expanded synonym', async () => {
   const own = await createOwner();
-  const labMatch = await Lab.create({
+  const labMatch = await Lab.create({ onboardingStatus:'APPROVED',
     owner: own._id, name: 'Sugar Lab',
     location: { type: 'Point', coordinates: [77.5946, 12.9720] },
     rating: 3, isActive: true,
   });
-  const labNoMatch = await Lab.create({
+  const labNoMatch = await Lab.create({ onboardingStatus:'APPROVED',
     owner: own._id, name: 'XRay Lab',
     location: { type: 'Point', coordinates: [77.5946, 12.9720] },
     rating: 3, isActive: true,
@@ -175,7 +175,7 @@ test('a lab activating within a watch radius produces exactly one LAB_JOINED_NEA
   });
 
   const own = await createOwner();
-  await Lab.create({
+  await Lab.create({ onboardingStatus:'APPROVED',
     owner: own._id, name: 'New Nearby Lab',
     location: { type: 'Point', coordinates: [77.5946, 12.9720] }, // well within 3000m
     isActive: true,
@@ -194,7 +194,7 @@ test('a lab activating within a watch radius produces exactly one LAB_JOINED_NEA
   assert.ok(watch.notifiedAt, 'watch.notifiedAt should be set after notifying');
 
   // A second lab activating nearby must not re-notify the already-notified watch.
-  await Lab.create({
+  await Lab.create({ onboardingStatus:'APPROVED',
     owner: own._id, name: 'Second New Lab',
     location: { type: 'Point', coordinates: [77.5946, 12.9720] },
     isActive: true,

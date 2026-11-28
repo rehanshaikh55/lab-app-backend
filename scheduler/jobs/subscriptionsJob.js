@@ -6,6 +6,8 @@ import { reserveSlot } from '../../services/slotCapacityService.js';
 import { generateCode } from '../../services/bookingCodeService.js';
 import { findSlot } from '../../services/_shared/slotIntelligence.js';
 import { nextBookingDate } from '../../services/subscriptionService.js';
+import { priceBooking } from '../../services/_shared/pricing.js';
+import { resolveCart } from '../../services/bookingService.js';
 import { notify } from '../../services/notificationService.js';
 
 const REMINDER_LOOKAHEAD = 7 * 24 * 3600 * 1000;
@@ -66,11 +68,15 @@ export const runSubscriptionsJob = async ({ now = new Date(), log } = {}) => {
           const lab = await Lab.findById(claimed.lab);
           await reserveSlot({ labId: claimed.lab, scheduledDate: found.date, slotStart: found.slot.start,
             maxPerSlot: lab?.slotMatrix?.maxBookingsPerSlot || 5 });
+          const collectionType = claimed.collectionType || 'IN_LAB';
+          const cart = await resolveCart({ labId: claimed.lab, testIds: [claimed.test] });
+          const pricing = await priceBooking({ lab, cart, collectionType });
           const code = await generateCode();
           const booking = await Booking.create({
             user: claimed.user, lab: claimed.lab, tests: [claimed.test], subscription: claimed._id,
             scheduledDate: found.date, slot: found.slot, status: 'PENDING',
-            collectionType: claimed.collectionType || 'IN_LAB', totalAmount: 0, code,
+            collectionType, totalAmount: pricing.patientPays, pricing,
+            homeCollectionFee: pricing.collectionFee, code,
             idempotencyKey: `sub_${claimed._id}_${found.date.toISOString().slice(0, 10)}`,
           });
           await SubscriptionOccurrence.create({ subscription: claimed._id, scheduledFor: claimed.nextBookingDate,

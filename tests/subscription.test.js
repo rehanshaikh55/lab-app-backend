@@ -37,7 +37,7 @@ beforeEach(async () => {
     Transaction.deleteMany({}), Booking.deleteMany({}),
   ]);
   const owner = await User.create({ name:'Owner', email:'o@x.com', roles:['LAB_OWNER'], passwordHash: await bcrypt.hash('pass123',12) });
-  lab = await Lab.create({
+  lab = await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name:'Lab A',
     location:{ type:'Point', coordinates:[77.5,12.9] },
     openingHours: openAllWeek,

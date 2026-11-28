@@ -7,8 +7,13 @@ import { Errors } from '../common/errors.js';
 import { weekdayName } from './_shared/slotTime.js';
 import { expand } from './searchSynonymService.js';
 
+// Labs visible to patients: active, approved by Labzy, and not paused for unpaid dues.
+export const PUBLIC_LAB_FILTER = { isActive: true, onboardingStatus: 'APPROVED', bookingsPausedForDues: { $ne: true } };
+
 export const searchTests = async (q) => {
   const filter = { isActive: true };
+  const publicLabIds = await Lab.find(PUBLIC_LAB_FILTER).distinct('_id');
+  filter.lab = { $in: publicLabIds };
   if (q.q) filter.$text = { $search: q.q };
   else if (q.category) filter.category = { $regex: new RegExp(`^${q.category}$`, 'i') };
   if (q.minPrice !== undefined || q.maxPrice !== undefined) {
@@ -35,8 +40,7 @@ export const searchTests = async (q) => {
 };
 
 export const listLabs = async (q) => {
-  const filter = {};
-  if (q.isActive !== undefined) filter.isActive = q.isActive === 'true' || q.isActive === true;
+  const filter = { ...PUBLIC_LAB_FILTER };
   if (q.isVerified !== undefined) filter.isVerified = q.isVerified === 'true' || q.isVerified === true;
   if (q.city) filter['address.city'] = { $regex: new RegExp(q.city, 'i') };
   if (q.search) filter.name = { $regex: new RegExp(q.search, 'i') };
@@ -72,7 +76,7 @@ export const nearbyLabs = async ({ lat, lng, radius = 5000, minRating, sortBy = 
         distanceField: 'distanceMeters',
         maxDistance: parseInt(radius),
         spherical: true,
-        query: { isActive: true, ...(minRating ? { rating: { $gte: parseFloat(minRating) } } : {}) },
+        query: { ...PUBLIC_LAB_FILTER, ...(minRating ? { rating: { $gte: parseFloat(minRating) } } : {}) },
     } },
   ];
   if (expanded) {
@@ -104,7 +108,7 @@ export const nearbyLabs = async ({ lat, lng, radius = 5000, minRating, sortBy = 
 
 export const getLab = async (id) => {
   const [lab, dist] = await Promise.all([
-    Lab.findById(id).populate('owner', 'name email phone').select('-__v'),
+    Lab.findOne({ _id: id, ...PUBLIC_LAB_FILTER }).populate('owner', 'name email phone').select('-__v'),
     Review.aggregate([
       { $match: { lab: new mongoose.Types.ObjectId(id) } },
       { $group: { _id: '$rating', count: { $sum: 1 } } },
@@ -116,8 +120,10 @@ export const getLab = async (id) => {
   return { ...lab.toObject(), ratingDistribution };
 };
 
-export const getLabTests = async (id) =>
-  Test.find({ lab: id, isActive: true }).select('-__v');
+export const getLabTests = async (id) => {
+  if (!(await Lab.exists({ _id: id, ...PUBLIC_LAB_FILTER }))) return [];
+  return Test.find({ lab: id, isActive: true }).select('-__v');
+};
 
 export const computeLabSlots = async ({ labId, date }) => {
   const lab = await Lab.findById(labId);

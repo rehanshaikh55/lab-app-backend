@@ -39,7 +39,7 @@ export const bookingRoutes = async (fastify) => {
           collectionType: { type: 'string', enum: ['HOME', 'IN_LAB'] },
           userAddressId:  { type: 'string' },
           dependentId:    { type: 'string' },
-          paymentMethod:  { type: 'string', enum: ['ONLINE', 'PAY_AT_LAB'] },
+          paymentMethod:  { type: 'string', enum: ['ONLINE', 'PAY_AT_LAB', 'PAY_LAB_UPI'] },
           couponCode:     { type: 'string', minLength: 1, maxLength: 40 },
         },
         additionalProperties: false,

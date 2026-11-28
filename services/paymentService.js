@@ -8,6 +8,7 @@ import { generateInvoice } from './invoiceService.js';
 import { issueRefund } from './refundService.js';
 import { assertTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
+import { getPlatformSettings } from './platformSettingsService.js';
 
 const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID;
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET;
@@ -32,6 +33,10 @@ export const createIntent = async ({ user, bookingId }) => {
   }
   if (booking.status !== 'PENDING') {
     throw Errors.INVALID_BOOKING_TRANSITION(`Booking ${booking.status} cannot accept new payments`);
+  }
+  const settings = await getPlatformSettings();
+  if (settings.paymentMode === 'LAB_COLLECTS') {
+    throw Errors.PAYMENT_METHOD_UNAVAILABLE('Online payment is not available; pay at the lab.');
   }
   if (booking.paymentMethod === 'PAY_AT_LAB') {
     throw Errors.INVALID_BOOKING_TRANSITION('This booking is set to pay at collection.');

@@ -6,6 +6,8 @@ import { Errors } from '../common/errors.js';
 import { reserveSlot } from './slotCapacityService.js';
 import { generateCode } from './bookingCodeService.js';
 import { findSlot } from './_shared/slotIntelligence.js';
+import { priceBooking } from './_shared/pricing.js';
+import { resolveCart } from './bookingService.js';
 
 export const nextBookingDate = (from, frequency, customIntervalDays) => {
   const d = new Date(from);
@@ -99,11 +101,15 @@ export const approveOccurrence = async ({ userId, occurrenceId }) => {
   }
   await reserveSlot({ labId: sub.lab, scheduledDate: found.date, slotStart: found.slot.start,
     maxPerSlot: lab?.slotMatrix?.maxBookingsPerSlot || 5 });
+  const collectionType = sub.collectionType || 'IN_LAB';
+  const cart = await resolveCart({ labId: sub.lab, testIds: [sub.test] });
+  const pricing = await priceBooking({ lab, cart, collectionType });
   const code = await generateCode();
   const booking = await Booking.create({
     user: sub.user, lab: sub.lab, tests: [sub.test], subscription: sub._id,
     scheduledDate: found.date, slot: found.slot, status: 'PENDING',
-    collectionType: sub.collectionType || 'IN_LAB', totalAmount: 0, code,
+    collectionType, totalAmount: pricing.patientPays, pricing,
+    homeCollectionFee: pricing.collectionFee, code,
     idempotencyKey: `sub_${sub._id}_${found.date.toISOString().slice(0, 10)}`,
   });
   occ.state = 'BOOKED';

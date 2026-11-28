@@ -9,6 +9,8 @@ import Transaction from '../models/transaction.js';
 import Invoice from '../models/invoice.js';
 import Refund from '../models/refund.js';
 import BookingEvent from '../models/bookingEvent.js';
+import PlatformSettings from '../models/platformSettings.js';
+import { invalidatePlatformSettingsCache } from '../services/platformSettingsService.js';
 import bcrypt from 'bcryptjs';
 
 let app, token, lab, testDoc, testDoc2, user;
@@ -28,8 +30,12 @@ beforeEach(async () => {
     User.deleteMany({}), Lab.deleteMany({}), Test.deleteMany({}), Booking.deleteMany({}),
     Transaction.deleteMany({}), Invoice.deleteMany({}), Refund.deleteMany({}), BookingEvent.deleteMany({}),
   ]);
+  // The online payment flow is only available outside LAB_COLLECTS mode.
+  await PlatformSettings.deleteMany({});
+  await PlatformSettings.create({ paymentMode: 'ROUTE' });
+  invalidatePlatformSettingsCache();
   const owner = await User.create({ name:'Owner', email:'o@x.com', roles:['LAB_OWNER'], passwordHash: await bcrypt.hash('pass123',12) });
-  lab = await Lab.create({
+  lab = await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name:'Lab A',
     location:{ type:'Point', coordinates:[77.5,12.9] },
     openingHours: openAllWeek,
@@ -53,7 +59,7 @@ const capturedPayload = (orderId, paymentId) => ({
 const createBooking = async (authToken, { testIds, slotStart }) => {
   const payload = {
     labId: lab._id.toString(), testIds, scheduledDate: futureThursday,
-    slot: { start: slotStart }, collectionType: 'IN_LAB',
+    slot: { start: slotStart }, collectionType: 'IN_LAB', paymentMethod: 'ONLINE',
   };
   const res = await app.inject({ method:'POST', url:'/api/bookings', headers:{ authorization:`Bearer ${authToken}` }, payload });
   assert.equal(res.statusCode, 201);

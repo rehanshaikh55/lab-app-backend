@@ -28,7 +28,7 @@ after(async () => { await teardownTestApp(app); });
 beforeEach(async () => {
   await Promise.all([User.deleteMany({}), Lab.deleteMany({}), Test.deleteMany({}), Booking.deleteMany({}), Coupon.deleteMany({}), SlotCapacity.deleteMany({})]);
   const owner = await User.create({ name:'Owner', email:'o@x.com', roles:['LAB_OWNER'], passwordHash: await bcrypt.hash('pass123',12) });
-  lab = await Lab.create({
+  lab = await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name:'Lab A',
     location:{ type:'Point', coordinates:[77.5,12.9] },
     openingHours: openAllWeek,
@@ -93,7 +93,7 @@ test('POST /bookings applies the coupon server-side', async () => {
   } });
   assert.equal(res.statusCode, 201);
   const b = res.json().booking;
-  assert.equal(b.totalAmount, 648);
+  assert.equal(b.totalAmount, 677);
   assert.equal(b.discountAmount, 200);
   assert.equal(b.couponCode, 'LABZY50');
 });
@@ -120,5 +120,5 @@ test('home collection fee waiver uses the pre-discount subtotal', async () => {
   const b = res.json().booking;
   assert.equal(b.homeCollectionFee, 0);
   assert.equal(b.discountAmount, 200);
-  assert.equal(b.totalAmount, 648);
+  assert.equal(b.totalAmount, 677);
 });

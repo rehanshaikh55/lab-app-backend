@@ -6,6 +6,7 @@ import User from '../models/user.js';
 import Lab from '../models/lab.js';
 import Test from '../models/test.js';
 import BookingEvent from '../models/bookingEvent.js';
+import Booking from '../models/booking.js';
 import bcrypt from 'bcryptjs';
 
 let app, token, ownerToken, lab, testDoc;
@@ -23,7 +24,7 @@ after(async () => { await teardownTestApp(app); });
 beforeEach(async () => {
   await Promise.all([User.deleteMany({}), Lab.deleteMany({}), Test.deleteMany({}), BookingEvent.deleteMany({})]);
   const owner = await User.create({ name:'Owner', email:'o@x.com', roles:['LAB_OWNER'], passwordHash: await bcrypt.hash('pass123',12) });
-  lab = await Lab.create({
+  lab = await Lab.create({ onboardingStatus:'APPROVED',
     owner: owner._id, name:'Lab A',
     location:{ type:'Point', coordinates:[77.5,12.9] },
     openingHours: openAllWeek,
@@ -119,7 +120,7 @@ test('HOME collectionType applies lab.policy.homeCollectionFee to totalAmount an
   assert.equal(res.statusCode, 201);
   const { booking } = res.json();
   assert.equal(booking.homeCollectionFee, 50);
-  assert.equal(booking.totalAmount, testDoc.price + 50);
+  assert.equal(booking.totalAmount, testDoc.price + 50 + 29); // + convenience fee
 });
 
 test('HOME collectionType fee is waived when cart total is at/above homeCollectionWaiverAbove', async () => {
@@ -129,7 +130,7 @@ test('HOME collectionType fee is waived when cart total is at/above homeCollecti
   assert.equal(res.statusCode, 201);
   const { booking } = res.json();
   assert.equal(booking.homeCollectionFee, 0);
-  assert.equal(booking.totalAmount, testDoc.price);
+  assert.equal(booking.totalAmount, testDoc.price + 29); // + convenience fee
 });
 
 test('new booking slotHoldExpiry is ~10 minutes out (not 15)', async () => {
@@ -252,7 +253,8 @@ const patchPm = (id, tok = token, payload = { paymentMethod: 'PAY_AT_LAB' }) =>
 
 test('PATCH payment-method switches a PENDING ONLINE booking to PAY_AT_LAB, keeping totals and slot', async () => {
   const b = await makeBooking('10:00');
-  assert.equal(b.paymentMethod, 'ONLINE');
+  // Simulate a legacy ONLINE booking (new bookings are coerced to PAY_AT_LAB under LAB_COLLECTS).
+  await Booking.updateOne({ _id: b._id }, { paymentMethod: 'ONLINE' });
   const res = await patchPm(b._id);
   assert.equal(res.statusCode, 200);
   const out = res.json().booking;
