@@ -6,6 +6,10 @@ import {
 
 const page = { type: 'integer', minimum: 1, default: 1 };
 const limit = { type: 'integer', minimum: 1, maximum: 100, default: 20 };
+// Strict querystring: unknown keys are a 400 (Ajv would otherwise strip them silently).
+const strictQuery = (properties) => ({
+  type: 'object', properties, propertyNames: { enum: Object.keys(properties) }, additionalProperties: false,
+});
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', maxLength: 64 } } };
 
 // `propertyNames` turns a stray key into a 400 instead of silently stripping it.
@@ -31,19 +35,19 @@ export const partnerEarningsRoutes = async (fastify) => {
 
   fastify.get('/partner/earnings/summary', {
     ...ownerAuth,
-    schema: { querystring: { type: 'object', properties: { all: { type: 'boolean', default: false } } } },
+    schema: { querystring: strictQuery({ all: { type: 'boolean', default: false } }) },
   }, getSummary);
   fastify.get('/partner/ledger', {
     ...ownerAuth,
-    schema: { querystring: { type: 'object', properties: {
+    schema: { querystring: strictQuery({
       from: { type: 'string', maxLength: 40 }, to: { type: 'string', maxLength: 40 }, page, limit,
-    } } },
+    }) },
   }, getLedger);
   fastify.get('/partner/statements', {
-    ...ownerAuth, schema: { querystring: { type: 'object', properties: { page, limit } } },
+    ...ownerAuth, schema: { querystring: strictQuery({ page, limit }) },
   }, listStatements);
-  fastify.get('/partner/statements/:id', { ...ownerAuth, schema: { params: idParams } }, getStatement);
-  fastify.get('/partner/statements/:id/pdf', { ...ownerAuth, schema: { params: idParams } }, getStatementPdf);
+  fastify.get('/partner/statements/:id', { ...ownerAuth, schema: { params: idParams, querystring: { type: 'object', maxProperties: 0 } } }, getStatement);
+  fastify.get('/partner/statements/:id/pdf', { ...ownerAuth, schema: { params: idParams, querystring: { type: 'object', maxProperties: 0 } } }, getStatementPdf);
   fastify.post('/partner/statements/:id/mark-paid', {
     preHandler: ownerAuth.preHandler, preValidation: [trimUtr], schema: { params: idParams, body: markPaidBody },
   }, markPaid);

@@ -9,10 +9,10 @@ export const getSummary = asyncHandler(async (req, reply) =>
   reply.send(await earnings.getEarningsSummary({ ...ctx(req), all: req.query.all === true })));
 
 export const getLedger = asyncHandler(async (req, reply) =>
-  reply.send(await earnings.listLedger({ ...ctx(req), ...req.query })));
+  reply.send(await earnings.listLedger({ from: req.query.from, to: req.query.to, page: req.query.page, limit: req.query.limit, ...ctx(req) })));
 
 export const listStatements = asyncHandler(async (req, reply) =>
-  reply.send(await earnings.listStatements({ ...ctx(req), ...req.query })));
+  reply.send(await earnings.listStatements({ page: req.query.page, limit: req.query.limit, ...ctx(req) })));
 
 export const getStatement = asyncHandler(async (req, reply) =>
   reply.send(await earnings.getStatementDetail({ ...ctx(req), id: req.params.id })));

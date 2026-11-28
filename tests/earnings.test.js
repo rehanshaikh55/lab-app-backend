@@ -260,3 +260,15 @@ test('mark-paid: validation, sets pendingPayment, second claim is 409', async ()
   assert.equal((await Statement.findById(s._id)).pendingPayment.utr, '412345678901');
   assert.equal(await LedgerEntry.countDocuments({ type: 'DUES_PAYMENT' }), 0, 'confirmation belongs to Task 8');
 });
+
+test('query params can never override the auth context or reach another lab', async () => {
+  await LedgerEntry.create({ lab: otherLab._id, type: 'ADJUSTMENT', amount: 777, createdAt: IN_W1 });
+  await closeWeekForLab({ lab: otherLab, periodStart: W1.start, periodEnd: W1.end, log: { info() {}, warn() {}, error() {} } });
+  for (const base of ['/api/partner/ledger', '/api/partner/statements', '/api/partner/earnings/summary']) {
+    for (const q of [`user=${otherLab.owner}`, `labId=${otherLab._id}`, `lab=${otherLab._id}`]) {
+      const res = await call('GET', `${base}?${q}`, ownerToken, { labId: labA._id });
+      assert.equal(res.statusCode, 400, `${base}?${q}`);
+      assert.ok(!res.body.includes('777'));
+    }
+  }
+});
