@@ -37,10 +37,12 @@ ledgerEntrySchema.index(
 );
 
 // ---- Append-only guard -------------------------------------------------------------------
-// The one permitted change is attaching an entry to its weekly statement: an update whose only
-// field is `statement` (Mongoose's own `updatedAt` is tolerated). Everything else — other
-// field updates, replaces, deletes — throws. Raw driver calls (LedgerEntry.collection.*) and
-// bulkWrite bypass Mongoose middleware; do not use them on this collection outside tests.
+// The one permitted change is attaching an entry to its weekly statement, once: a query update
+// whose only field is `statement` (Mongoose's own `updatedAt` is tolerated) AND whose filter
+// requires `statement: null` (or `{ $exists: false }`), so an already-statemented entry can never
+// be moved. Everything else — other field updates, replaces, deletes, document saves that change
+// any field — throws. Raw driver calls (LedgerEntry.collection.*) and bulkWrite bypass Mongoose
+// middleware; do not use them on this collection outside tests.
 const MUTABLE_FIELDS = new Set(['statement', 'updatedAt']);
 const appendOnlyError = (what) => new Error(`LedgerEntry is append-only: ${what} is not allowed`);
 
@@ -57,12 +59,28 @@ const isStatementOnlyUpdate = (update) => {
   return fields.includes('statement') && fields.every((f) => MUTABLE_FIELDS.has(f));
 };
 
+// The filter must pin `statement` to unset at the top level (not inside $or/$and).
+const filterRequiresNoStatement = (filter) => {
+  const cond = filter?.statement;
+  if (cond === null) return true;
+  if (cond && typeof cond === 'object' && !(cond instanceof mongoose.Types.ObjectId)) {
+    const keys = Object.keys(cond);
+    if (keys.length !== 1) return false;
+    if (keys[0] === '$exists') return cond.$exists === false;
+    if (keys[0] === '$eq') return cond.$eq === null;
+  }
+  return false;
+};
+
 const UPDATE_OPS = ['updateOne', 'updateMany', 'findOneAndUpdate'];
 const BLOCKED_OPS = ['replaceOne', 'findOneAndReplace', 'deleteOne', 'deleteMany', 'findOneAndDelete'];
 
 ledgerEntrySchema.pre(UPDATE_OPS, { document: false, query: true }, function guardUpdate() {
   if (this.getOptions().upsert || !isStatementOnlyUpdate(this.getUpdate())) {
     throw appendOnlyError(this.op);
+  }
+  if (!filterRequiresNoStatement(this.getFilter())) {
+    throw appendOnlyError(`${this.op} of statement without a { statement: null } filter (statement is set once)`);
   }
 });
 
@@ -76,7 +94,8 @@ ledgerEntrySchema.pre('deleteOne', { document: true, query: false }, function gu
 
 ledgerEntrySchema.pre('save', function guardSave() {
   if (this.isNew) return;
-  const changed = this.modifiedPaths().filter((p) => !MUTABLE_FIELDS.has(p));
+  // Statements are attached only through the filtered query update above, never via save().
+  const changed = this.modifiedPaths().filter((p) => p !== 'updatedAt');
   if (changed.length) throw appendOnlyError(`changing ${changed.join(', ')}`);
 });
 
