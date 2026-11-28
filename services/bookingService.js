@@ -29,8 +29,12 @@ export const resolveCart = async ({ labId, packageId, testIds }) => {
     const HealthPackage = (await import('../models/healthPackage.js')).default;
     const pkg = await HealthPackage.findById(packageId).populate('tests');
     if (!pkg || !pkg.isActive) throw Errors.NOT_FOUND('Package');
-    if (pkg.lab && pkg.lab.toString() !== labId.toString()) {
+    // lab: null is a platform template: it has to be adopted by a lab before anyone can book it.
+    if (!pkg.lab || pkg.lab.toString() !== labId.toString()) {
       throw Errors.VALIDATION_ERROR('Package does not belong to the requested lab');
+    }
+    if (pkg.tests.length === 0 || pkg.tests.some((t) => !t.isActive)) {
+      throw Errors.VALIDATION_ERROR('This package is not available right now');
     }
     return {
       testIds: pkg.tests.map((t) => t._id),

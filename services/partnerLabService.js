@@ -92,7 +92,7 @@ export const createLab = async ({ user, name, phone, address, location }) => {
 export const getOwnerLab = async ({ user, labId }) => toDashboardLab(await getPartnerLab({ user, labId }));
 
 // The lab an owner may edit: never one that is waiting for review.
-const getEditableLab = async ({ user, labId }) => {
+export const getEditableLab = async ({ user, labId }) => {
   const lab = await getPartnerLab({ user, labId });
   if (lab.onboardingStatus === 'SUBMITTED') throw Errors.LAB_UNDER_REVIEW();
   return lab;

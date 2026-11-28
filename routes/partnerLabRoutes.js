@@ -12,6 +12,18 @@ import {
   uploadKyc,
   submitLab,
 } from '../controllers/partnerLabController.js';
+import {
+  listTests,
+  createTest,
+  updateTest,
+  setTestActive,
+  listPackages,
+  createPackage,
+  updatePackage,
+  setPackageActive,
+  listTemplates,
+  adoptTemplate,
+} from '../controllers/partnerCatalogController.js';
 
 // Fastify's Ajv strips unknown keys (removeAdditional) instead of failing. `propertyNames` turns
 // a stray key into a 400, so a body can never sneak in onboardingStatus, isVerified,
@@ -89,6 +101,36 @@ const paymentBody = strictObject({
 // (what the dashboard sends) passes — `maxProperties` only constrains objects.
 const emptyBody = { maxProperties: 0 };
 
+// Catalog bodies. Price and mrp are plain numbers here so that a fractional or non-positive price
+// reaches the service and gets the specific INVALID_PRICE error rather than a generic 400.
+const price = { type: 'number' };
+const SAMPLE_TYPES = ['Blood', 'Urine', 'Stool', 'Swab', 'Imaging', 'Other'];
+const objectId = { type: 'string', minLength: 1, maxLength: 64 };
+const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', maxLength: 64 } } };
+
+const testBody = strictObject({
+  name: str(120, 2),
+  catalogCode: str(80, 1),
+  price,
+  mrp: price,
+  turnaroundHours: { type: 'integer', minimum: 1, maximum: 720 },
+  sampleType: { type: 'string', enum: SAMPLE_TYPES },
+  fastingHours: { type: 'integer', minimum: 0, maximum: 48 },
+  homeCollection: { type: 'boolean' },
+  description: str(2000),
+}, { required: ['name', 'price', 'mrp', 'turnaroundHours', 'sampleType', 'homeCollection'] });
+
+const packageBody = strictObject({
+  name: str(120, 2),
+  description: str(2000),
+  tests: { type: 'array', minItems: 1, maxItems: 100, items: objectId },
+  price,
+  mrp: price,
+}, { required: ['name', 'tests', 'price', 'mrp'] });
+
+const adoptBody = strictObject({ price, mrp: price }, { required: ['price', 'mrp'] });
+const activeBody = strictObject({ isActive: { type: 'boolean' } }, { required: ['isActive'] });
+
 export const partnerLabRoutes = async (fastify) => {
   await registerMultipart(fastify);
   // Onboarding and lab settings are owner-only. Every route except create acts on the lab
@@ -105,4 +147,22 @@ export const partnerLabRoutes = async (fastify) => {
   // multipart/form-data: a `type` field, then the `file` part (validated in the service).
   fastify.post('/partner/lab/kyc', ownerAuth, uploadKyc);
   fastify.post('/partner/lab/submit', { ...ownerAuth, schema: { body: emptyBody } }, submitLab);
+
+  // Catalog: staff (owner and receptionist) read, only the owner writes.
+  const staffAuth = { preHandler: [verifyJWT, requireRoles('LAB_OWNER', 'LAB_RECEPTIONIST')] };
+  const body = (schema) => ({ ...ownerAuth, schema: { body: schema } });
+  const withId = (schema) => ({ ...ownerAuth, schema: { params: idParams, body: schema } });
+
+  fastify.get('/partner/tests', staffAuth, listTests);
+  fastify.post('/partner/tests', body(testBody), createTest);
+  fastify.put('/partner/tests/:id', withId(testBody), updateTest);
+  fastify.patch('/partner/tests/:id/active', withId(activeBody), setTestActive);
+
+  fastify.get('/partner/packages', staffAuth, listPackages);
+  fastify.post('/partner/packages', body(packageBody), createPackage);
+  fastify.put('/partner/packages/:id', withId(packageBody), updatePackage);
+  fastify.patch('/partner/packages/:id/active', withId(activeBody), setPackageActive);
+
+  fastify.get('/partner/package-templates', staffAuth, listTemplates);
+  fastify.post('/partner/package-templates/:id/adopt', withId(adoptBody), adoptTemplate);
 };

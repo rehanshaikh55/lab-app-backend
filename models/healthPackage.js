@@ -11,8 +11,11 @@ const healthPackageSchema = new mongoose.Schema({
   price:       { type: Number, required: true },
   mrp:         { type: Number },
   isActive:    { type: Boolean, default: true },
+  // Set on a lab-owned copy adopted from a platform template (lab: null).
+  templateOf:  { type: mongoose.Schema.Types.ObjectId, ref: 'HealthPackage', default: null },
 }, { timestamps: true });
 
 healthPackageSchema.index({ category: 1, isActive: 1 });
+healthPackageSchema.index({ lab: 1, isActive: 1 });
 
 export default mongoose.model('HealthPackage', healthPackageSchema);

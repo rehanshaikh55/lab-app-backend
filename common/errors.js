@@ -77,6 +77,10 @@ export const Errors = {
     new DomainError('PAYMENT_METHOD_UNAVAILABLE', 409, detail || 'This payment method is not available'),
   LAB_UNDER_REVIEW: () =>
     new DomainError('LAB_UNDER_REVIEW', 409, "Your lab is under review. You can edit it again once we've finished."),
+  INVALID_PRICE: (detail) =>
+    new DomainError('INVALID_PRICE', 400, detail || 'Price must be a whole number above zero, and the MRP can not be lower than the price'),
+  TEMPLATE_TESTS_MISSING: (missing) =>
+    new DomainError('TEMPLATE_TESTS_MISSING', 422, `Add these tests to your lab first: ${missing.join(', ')}`, '/partner/package-templates', { missing }),
   ONBOARDING_INCOMPLETE: (missing) =>
     new DomainError('ONBOARDING_INCOMPLETE', 422, `Complete these before submitting: ${missing.join(', ')}`, '/partner/lab/submit', { missing }),
   CANCELLATION_FEE_APPLICABLE: (detail) =>
