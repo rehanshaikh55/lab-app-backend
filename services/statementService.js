@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import PDFDocument from 'pdfkit';
 import { storage } from '../integrations/storage/storage.js';
 import Booking from '../models/booking.js';
@@ -7,6 +8,7 @@ import Statement from '../models/statement.js';
 import { getPlatformSettings } from './platformSettingsService.js';
 import { applyLedgerForTransition } from './ledgerService.js';
 import { notify, emailUser } from './notificationService.js';
+import { DomainError, Errors } from '../common/errors.js';
 import { istIsoWeek, lastEndedIstWeek, formatIstDate, WEEK_MS } from './_shared/dues.js';
 
 // Weekly "Statement of dues" (spec §6.2). Money is whole rupees. Owner-facing output carries
@@ -290,4 +292,25 @@ export const runWeeklyStatements = async ({ now = new Date(), log = consoleLog }
   }
   log.info(`weekly statements: closed ${closed} for week starting ${week.start.toISOString()}, recovered ${recovered} ledger entries`);
   return { closed, recovered, periodStart: week.start };
+};
+
+// ---- Owner payment claim ---------------------------------------------------------------------
+// Records the owner's claim (amount + UTR) on a statement; Labzy confirms it later (Task 8 turns
+// a confirmed claim into a DUES_PAYMENT entry). One claim at a time per statement.
+export const markStatementPaid = async ({ lab, statementId, amount, utr }) => {
+  const instance = `/partner/statements/${statementId}/mark-paid`;
+  const labId = idOf(lab);
+  if (!mongoose.isValidObjectId(statementId)) throw Errors.NOT_FOUND('Statement', instance);
+  const updated = await Statement.findOneAndUpdate(
+    { _id: statementId, lab: labId, closedAt: { $ne: null }, status: { $in: ['OPEN', 'PART_PAID', 'OVERDUE'] }, pendingPayment: null },
+    { $set: { pendingPayment: { amount, utr, at: new Date() } } },
+    { new: true },
+  );
+  if (updated) return updated;
+  const existing = await Statement.findOne({ _id: statementId, lab: labId, closedAt: { $ne: null } }).lean();
+  if (!existing) throw Errors.NOT_FOUND('Statement', instance);
+  if (existing.pendingPayment) {
+    throw new DomainError('PAYMENT_ALREADY_PENDING', 409, 'A payment is already awaiting confirmation for this statement', instance);
+  }
+  throw Errors.CONFLICT('This statement has nothing left to pay');
 };
