@@ -33,3 +33,32 @@ export const istIsoWeek = (date) => {
 export const formatIstDate = (date) => new Date(date).toLocaleDateString('en-IN', {
   timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric',
 });
+
+// FIFO allocation of payments (and credit weeks) over a lab's closed statements, oldest first.
+// Pure. `statements`: { id, periodStart, periodNet, dueDate, status }; `paymentsTotal`: Σ of the
+// lab's confirmed dues payments (positive rupees). WAIVED statements are skipped entirely.
+// Returns the new { id, amountPaid, status } per non-waived statement, and whether to pause
+// bookings: some statement still unpaid more than `graceDays` past its dueDate.
+export const allocateDues = ({ statements, paymentsTotal, now, graceDays }) => {
+  const sorted = [...statements].sort((a, b) => new Date(a.periodStart) - new Date(b.periodStart));
+  let pool = paymentsTotal + sorted.reduce((sum, s) => sum + (s.status === 'WAIVED' ? 0 : Math.max(0, -s.periodNet)), 0);
+  const updates = [];
+  let pause = false;
+  for (const s of sorted) {
+    if (s.status === 'WAIVED') continue;
+    if (s.periodNet <= 0) {
+      updates.push({ id: s.id, amountPaid: 0, status: 'PAID' });
+      continue;
+    }
+    const paid = Math.min(s.periodNet, pool);
+    pool -= paid;
+    const overdue = now > new Date(s.dueDate);
+    let status;
+    if (paid === s.periodNet) status = 'PAID';
+    else if (overdue) status = 'OVERDUE';
+    else status = paid > 0 ? 'PART_PAID' : 'OPEN';
+    if (status !== 'PAID' && now > new Date(new Date(s.dueDate).getTime() + graceDays * DAY_MS)) pause = true;
+    updates.push({ id: s.id, amountPaid: paid, status });
+  }
+  return { updates, pause };
+};

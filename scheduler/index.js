@@ -4,6 +4,7 @@ import { runRetestReminders } from './jobs/retestReminderJob.js';
 import { runAccountDeletion } from './jobs/accountDeletionJob.js';
 import { runLabResponseSlaSweep } from './jobs/labResponseSlaJob.js';
 import { runWeeklyStatementJob } from './jobs/weeklyStatementJob.js';
+import { runDuesEnforcementJob } from './jobs/duesEnforcementJob.js';
 
 const HOUR     = 60 * 60 * 1000;
 const FIVE_MIN = 5 * 60 * 1000;
@@ -46,6 +47,12 @@ export const initScheduler = (app, { bootDelayMs = 30_000 } = {}) => {
   const boot = setTimeout(weeklyStatements, bootDelayMs);
   boot.unref?.();
   timers.push(boot);
-  app.log.info('Scheduler initialised (subscriptions hourly, hold-sweep every 5 min, retest reminders hourly, account deletion daily, lab-response SLA sweep every 10 min, weekly statements ~30 s after boot and hourly)');
+  const duesEnforcement = () => runDuesEnforcementJob({ now: new Date(), log: app.log })
+    .catch((e) => app.log.error({ err: e }, 'duesEnforcementJob failed'));
+  timers.push(setInterval(duesEnforcement, DAY));
+  const duesBoot = setTimeout(duesEnforcement, bootDelayMs);
+  duesBoot.unref?.();
+  timers.push(duesBoot);
+  app.log.info('Scheduler initialised (subscriptions hourly, hold-sweep every 5 min, retest reminders hourly, account deletion daily, lab-response SLA sweep every 10 min, weekly statements and dues enforcement ~30 s after boot, then hourly / daily)');
   return timers;
 };

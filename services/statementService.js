@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import PDFDocument from 'pdfkit';
 import { storage } from '../integrations/storage/storage.js';
 import Booking from '../models/booking.js';
@@ -7,7 +8,8 @@ import Statement from '../models/statement.js';
 import { getPlatformSettings } from './platformSettingsService.js';
 import { applyLedgerForTransition } from './ledgerService.js';
 import { notify, emailUser } from './notificationService.js';
-import { istIsoWeek, lastEndedIstWeek, formatIstDate, WEEK_MS } from './_shared/dues.js';
+import { istIsoWeek, lastEndedIstWeek, formatIstDate, allocateDues, WEEK_MS } from './_shared/dues.js';
+import { Errors, DomainError } from '../common/errors.js';
 
 // Weekly "Statement of dues" (spec §6.2). Money is whole rupees. Owner-facing output carries
 // patient pays / you earn / due to Labzy — never commission, commissionRate or owedToLabzy fields.
@@ -339,4 +341,106 @@ export const runWeeklyStatements = async ({ now = new Date(), log = consoleLog }
   }
   log.info(`weekly statements: closed ${closed} (week starting ${week.start.toISOString()} and any pending), recovered ${recovered} ledger entries`);
   return { closed, recovered, periodStart: week.start };
+};
+
+// ---- Dues: mark paid, allocation, auto-pause -----------------------------------------------------
+
+// What the owner sees: a reported-but-unconfirmed payment shows as PENDING_CONFIRMATION.
+export const statementDisplayStatus = (statement) =>
+  (statement.pendingPayment != null && statement.status !== 'PAID' ? 'PENDING_CONFIRMATION' : statement.status);
+
+const UTR_RE = /^[A-Za-z0-9]{6,30}$/;
+const UNPAID_STATUSES = ['OPEN', 'PART_PAID', 'OVERDUE'];
+
+// Owner says "I paid": records the claim on the statement. Money only moves once an admin confirms
+// (confirmDuesPayment). One claim at a time per statement.
+export const markStatementPaid = async ({ lab, statementId, amount, utr }) => {
+  const instance = `/partner/statements/${statementId}/mark-paid`;
+  const trimmedUtr = typeof utr === 'string' ? utr.trim() : '';
+  if (!Number.isInteger(amount) || amount <= 0) throw Errors.VALIDATION_ERROR('amount must be a whole number of rupees greater than 0');
+  if (!UTR_RE.test(trimmedUtr)) throw Errors.VALIDATION_ERROR('utr must be 6 to 30 letters or digits');
+  if (!mongoose.isValidObjectId(statementId)) throw Errors.NOT_FOUND('Statement', instance);
+
+  const labId = idOf(lab);
+  const updated = await Statement.findOneAndUpdate(
+    { _id: statementId, lab: labId, status: { $nin: ['PAID', 'WAIVED'] }, pendingPayment: null },
+    { $set: { pendingPayment: { amount, utr: trimmedUtr, at: new Date() } } },
+    { new: true },
+  );
+  if (updated) return updated;
+
+  const existing = await Statement.findOne({ _id: statementId, lab: labId }).lean();
+  if (!existing) throw Errors.NOT_FOUND('Statement', instance);
+  if (existing.status === 'PAID' || existing.status === 'WAIVED') {
+    throw Errors.CONFLICT(`This statement is already ${existing.status.toLowerCase()}`);
+  }
+  throw new DomainError('PAYMENT_ALREADY_PENDING', 409, 'A payment on this statement is already awaiting confirmation', instance);
+};
+
+const tellOwnerQuietly = async ({ lab, event, title, body, log }) => {
+  try {
+    await notify({ userId: lab.owner, event, title, body, data: { labId: String(lab._id) } });
+  } catch (err) {
+    log.error(`dues: ${event} notification for lab ${lab._id} failed: ${err.message}`);
+  }
+};
+
+// Re-derives every closed statement's paid amount and status from the ledger (FIFO), then
+// pauses or unpauses the lab. Safe to run any time and repeatedly: it only $sets status/amountPaid
+// (never touching pendingPayment) on statements that are not WAIVED. An unexpired
+// `duesPauseOverrideUntil` forces the lab live. Returns { pause, paused }.
+export const recomputeLabDues = async (labId, now = new Date(), { log = consoleLog } = {}) => {
+  const id = new mongoose.Types.ObjectId(String(idOf(labId)));
+  const [statements, [paid], settings] = await Promise.all([
+    Statement.find({ lab: id, closedAt: { $ne: null } }).sort({ periodStart: 1 }).lean(),
+    LedgerEntry.aggregate([{ $match: { lab: id, type: 'DUES_PAYMENT' } }, { $group: { _id: null, sum: { $sum: '$amount' } } }]),
+    getPlatformSettings(),
+  ]);
+  const { updates, pause } = allocateDues({
+    statements: statements.map((s) => ({ id: s._id, periodStart: s.periodStart, periodNet: s.periodNet, dueDate: s.dueDate, status: s.status })),
+    paymentsTotal: -(paid?.sum ?? 0), now, graceDays: settings.duesGraceDays ?? 14,
+  });
+  const before = new Map(statements.map((s) => [String(s._id), s]));
+  for (const u of updates) {
+    const old = before.get(String(u.id));
+    if (old.status === u.status && old.amountPaid === u.amountPaid) continue;
+    await Statement.updateOne({ _id: u.id, status: { $ne: 'WAIVED' } }, { $set: { status: u.status, amountPaid: u.amountPaid } });
+  }
+
+  const lab = await Lab.findById(id);
+  if (!lab) return { pause, paused: false };
+  const overridden = lab.duesPauseOverrideUntil && lab.duesPauseOverrideUntil > now;
+  const shouldPause = pause && !overridden;
+  if (lab.bookingsPausedForDues !== shouldPause) {
+    // A document save (not updateOne) so the lab's visibility hook runs when it becomes public again.
+    lab.bookingsPausedForDues = shouldPause;
+    await lab.save();
+    await tellOwnerQuietly(shouldPause ? {
+      lab, log, event: 'BOOKINGS_PAUSED_FOR_DUES', title: 'Bookings paused',
+      body: `${lab.name} is hidden from patients until your overdue Labzy dues are paid.`,
+    } : {
+      lab, log, event: 'BOOKINGS_RESUMED', title: 'Bookings resumed',
+      body: `${lab.name} is visible to patients again.`,
+    });
+  }
+  return { pause, paused: shouldPause };
+};
+
+// Daily: recompute every lab that has an unpaid closed statement (so a lab crosses the grace
+// threshold even when nothing else touches it). A failing lab is logged, never aborts the loop.
+export const runDuesEnforcement = async ({ now = new Date(), log = consoleLog } = {}) => {
+  const labIds = await Statement.distinct('lab', { closedAt: { $ne: null }, status: { $in: UNPAID_STATUSES } });
+  let processed = 0;
+  let failed = 0;
+  for (const labId of labIds) {
+    try {
+      await recomputeLabDues(labId, now, { log });
+      processed += 1;
+    } catch (err) {
+      failed += 1;
+      log.error(`dues enforcement for lab ${labId} failed: ${err.message}`);
+    }
+  }
+  log.info(`dues enforcement: ${processed} labs recomputed, ${failed} failed`);
+  return { processed, failed };
 };

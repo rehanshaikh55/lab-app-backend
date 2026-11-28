@@ -1,5 +1,8 @@
 import mongoose from 'mongoose';
 import Lab from '../models/lab.js';
+import Statement from '../models/statement.js';
+import LedgerEntry from '../models/ledgerEntry.js';
+import { recomputeLabDues } from './statementService.js';
 import { Errors } from '../common/errors.js';
 import { notify, emailUser } from './notificationService.js';
 
@@ -74,4 +77,75 @@ export const rejectLab = async ({ labId, adminId, note }) => {
     body: `${lab.name} was not approved yet: ${trimmed}. Update the details and submit again.`,
   });
   return lab;
+};
+
+// ---- Dues ----------------------------------------------------------------------------------------
+
+const validId = (id, notFound) => {
+  if (!mongoose.isValidObjectId(id)) throw notFound();
+  return id;
+};
+
+// Admin confirms the money arrived. The pendingPayment claim is cleared first with a
+// compare-and-set, so a double click or two admins at once write exactly one DUES_PAYMENT entry;
+// if the entry write fails the claim is restored. `amount` defaults to what the owner reported.
+export const confirmDuesPayment = async ({ labId, statementId, amount, adminId, now = new Date() }) => {
+  const notFound = () => Errors.NOT_FOUND('Statement');
+  const claimed = await Statement.findOneAndUpdate(
+    { _id: validId(statementId, notFound), lab: validId(labId, notFound), pendingPayment: { $ne: null } },
+    { $set: { pendingPayment: null } },
+  );
+  if (!claimed) {
+    if (!(await Statement.exists({ _id: statementId, lab: labId }))) throw notFound();
+    throw Errors.CONFLICT('There is no payment awaiting confirmation on this statement');
+  }
+  const paidAmount = amount ?? claimed.pendingPayment.amount;
+  try {
+    if (!Number.isInteger(paidAmount) || paidAmount <= 0) throw Errors.VALIDATION_ERROR('amount must be a whole number of rupees greater than 0');
+    await LedgerEntry.create({
+      lab: claimed.lab, type: 'DUES_PAYMENT', amount: -paidAmount, createdBy: adminId,
+      note: `Dues payment confirmed (statement ${claimed.code}, UTR ${claimed.pendingPayment.utr ?? 'n/a'})`,
+    });
+  } catch (err) {
+    await Statement.updateOne({ _id: claimed._id, pendingPayment: null }, { $set: { pendingPayment: claimed.pendingPayment } });
+    throw err;
+  }
+  await recomputeLabDues(claimed.lab, now);
+  return Statement.findById(claimed._id);
+};
+
+// Writes off a closed statement's dues. The ADJUSTMENT credit is attached to the waived statement
+// itself (so it is not counted again as a credit in a later week) and its closing balance follows.
+export const waiveStatement = async ({ statementId, adminId, note, now = new Date() }) => {
+  const notFound = () => Errors.NOT_FOUND('Statement');
+  const trimmed = typeof note === 'string' ? note.trim() : '';
+  if (!trimmed) throw Errors.VALIDATION_ERROR('A note explaining the waiver is required');
+  const statement = await Statement.findOneAndUpdate(
+    { _id: validId(statementId, notFound), closedAt: { $ne: null }, periodNet: { $gt: 0 }, status: { $in: ['OPEN', 'PART_PAID', 'OVERDUE'] } },
+    { $set: { status: 'WAIVED' } },
+    { new: true },
+  );
+  if (!statement) {
+    if (!(await Statement.exists({ _id: statementId }))) throw notFound();
+    throw Errors.CONFLICT('Only a closed statement with dues outstanding can be waived');
+  }
+  await LedgerEntry.create({
+    lab: statement.lab, statement: statement._id, type: 'ADJUSTMENT', amount: -statement.periodNet, createdBy: adminId,
+    note: `Waived statement ${statement.code}: ${trimmed}`,
+  });
+  await Statement.updateOne({ _id: statement._id }, { $inc: { closingBalance: -statement.periodNet }, $set: { paymentLink: null } });
+  await recomputeLabDues(statement.lab, now);
+  return Statement.findById(statement._id);
+};
+
+// Keeps a lab live despite overdue dues until `until` (null clears it). Recomputing at once applies
+// it to a lab that is already paused.
+export const setDuesPauseOverride = async ({ labId, until, adminId, now = new Date() }) => {
+  const date = until == null ? null : new Date(until);
+  if (date && Number.isNaN(date.getTime())) throw Errors.VALIDATION_ERROR('until must be a valid date');
+  const lab = await Lab.findByIdAndUpdate(validId(labId, () => Errors.LAB_NOT_FOUND()), { $set: { duesPauseOverrideUntil: date } });
+  if (!lab) throw Errors.LAB_NOT_FOUND();
+  console.log(`[adminFinance] dues pause override for lab ${labId} set to ${date?.toISOString() ?? 'none'} by ${adminId}`);
+  await recomputeLabDues(labId, now);
+  return Lab.findById(labId);
 };

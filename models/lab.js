@@ -64,6 +64,7 @@ const labSchema = new mongoose.Schema({
     reviewNote:  { type: String },
   },
   bookingsPausedForDues: { type: Boolean, default: false },
+  duesPauseOverrideUntil: { type: Date, default: null }, // admin: keep the lab live despite overdue dues until then
   payoutBank: {
     accountName:   { type: String },
     accountNumber: { type: String },
