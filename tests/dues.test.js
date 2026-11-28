@@ -14,7 +14,7 @@ import { computePricing } from '../services/_shared/pricing.js';
 import { allocateDues, istWeekBounds } from '../services/_shared/dues.js';
 
 // These import config/env.js, which freezes env vars at first load: load them after setupTestApp().
-let invalidatePlatformSettingsCache, closeWeekForLab, markStatementPaid, recomputeLabDues, runDuesEnforcement, statementDisplayStatus;
+let invalidatePlatformSettingsCache, closeWeekForLab, markStatementPaid, recomputeLabDues, runDuesEnforcement, statementDisplayStatus, statementSummary;
 let confirmDuesPayment, waiveStatement, setDuesPauseOverride, applyLedgerForTransition, runDuesEnforcementJob;
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -98,7 +98,7 @@ const mkLab = (name, extra = {}) => Lab.create({ onboardingStatus: 'APPROVED', o
 before(async () => {
   app = await setupTestApp();
   ({ invalidatePlatformSettingsCache } = await import('../services/platformSettingsService.js'));
-  ({ closeWeekForLab, markStatementPaid, recomputeLabDues, runDuesEnforcement, statementDisplayStatus } = await import('../services/statementService.js'));
+  ({ closeWeekForLab, markStatementPaid, recomputeLabDues, runDuesEnforcement, statementDisplayStatus, statementSummary } = await import('../services/statementService.js'));
   ({ confirmDuesPayment, waiveStatement, setDuesPauseOverride } = await import('../services/adminFinanceService.js'));
   ({ applyLedgerForTransition } = await import('../services/ledgerService.js'));
   ({ runDuesEnforcementJob } = await import('../scheduler/jobs/duesEnforcementJob.js'));
@@ -247,7 +247,8 @@ test('waive: WAIVED, ADJUSTMENT -periodNet, balance 0, never pauses, no double c
   assert.ok(adj);
   assert.match(adj.note, /goodwill/);
   assert.equal((await Lab.findById(lab._id)).bookingsPausedForDues, false);
-  assert.equal(w.closingBalance, 0);
+  assert.equal(w.closingBalance, 300, 'closed statement closing balance is not mutated');
+  assert.equal(w.waivedAmount, 300);
 
   const next = await closedStatement(W('11-23'), 100);
   assert.equal(next.openingBalance, 0);
@@ -297,9 +298,70 @@ test('runDuesEnforcement: only labs with an unpaid statement; one failure does n
     res = await runDuesEnforcement({ now: NOW, log: { info() {}, warn() {}, error: (m) => errors.push(m) } });
   } finally { Lab.findById = origFindById; }
   assert.equal((await Lab.findById(lab._id)).bookingsPausedForDues, true);
-  assert.equal((await Lab.findById(paidLab._id)).bookingsPausedForDues, true, 'lab with no unpaid statement is untouched');
+  assert.equal((await Lab.findById(paidLab._id)).bookingsPausedForDues, false, 'paused lab with only PAID statements is unpaused');
   assert.equal(errors.length, 1);
   assert.equal(res.failed, 1);
 
   assert.ok(await runDuesEnforcementJob({ now: NOW, log: quiet }));
+});
+
+test('waive an older statement after newer ones closed: next statement opening/closing/paymentLink are right; summary shows Waived', async () => {
+  await PlatformSettings.create({ labzyUpiId: 'labzy@okaxis', labzyUpiName: 'Labzy' });
+  invalidatePlatformSettingsCache();
+  const a = await closedStatement(W('11-02'), 300);
+  await closedStatement(W('11-09'), 100);
+  await waiveStatement({ statementId: a._id, adminId: admin._id, note: 'goodwill', now: NOW });
+  const c = await closedStatement(W('11-16'), 50);
+  assert.equal(c.openingBalance, 100, '300 - 300 waived + 100');
+  assert.equal(c.closingBalance, 150);
+  assert.match(c.paymentLink, /am=150\.00/);
+
+  const w = await Statement.findById(a._id);
+  const summary = statementSummary(w);
+  assert.equal(summary.waived, 300);
+  assert.equal(summary.paymentsReceived, 0, 'a waiver is not a payment');
+  assert.equal(await LedgerEntry.countDocuments({ lab: lab._id, type: 'DUES_PAYMENT' }), 0);
+});
+
+test('waive: ADJUSTMENT write failure reverts the status change', async () => {
+  const a = await closedStatement(W('11-02'), 300);
+  await Statement.updateOne({ _id: a._id }, { pendingPayment: { amount: 300, utr: 'UTR123456', at: new Date() } });
+  const orig = LedgerEntry.create;
+  LedgerEntry.create = async () => { throw new Error('ledger down'); };
+  try {
+    await assert.rejects(waiveStatement({ statementId: a._id, adminId: admin._id, note: 'x', now: NOW }), /ledger down/);
+  } finally { LedgerEntry.create = orig; }
+  const s = await Statement.findById(a._id);
+  assert.equal(s.status, 'OPEN');
+  assert.equal(s.waivedAmount, 0);
+  assert.equal(s.pendingPayment.utr, 'UTR123456');
+  await waiveStatement({ statementId: a._id, adminId: admin._id, note: 'retry', now: NOW }); // can be waived afterwards
+});
+
+test('a WAIVED statement never displays PENDING_CONFIRMATION; waiving clears pendingPayment', async () => {
+  assert.equal(statementDisplayStatus({ status: 'WAIVED', pendingPayment: { amount: 5 } }), 'WAIVED');
+  const a = await closedStatement(W('11-02'), 300);
+  await markStatementPaid({ lab, statementId: a._id, amount: 300, utr: 'UTR123456' });
+  const w = await waiveStatement({ statementId: a._id, adminId: admin._id, note: 'goodwill', now: NOW });
+  assert.equal(w.pendingPayment, null);
+  assert.equal(statementDisplayStatus(w), 'WAIVED');
+});
+
+test('stale recompute does not re-pause a lab that paid mid-run (retries with fresh inputs)', async () => {
+  const s = await closedStatement(W('11-02'), 300); // 15 days late at NOW → would pause
+  const origFindById = Lab.findById;
+  let injected = false;
+  Lab.findById = function stub(...args) {
+    const q = origFindById.apply(this, args);
+    if (injected) return q;
+    injected = true;
+    // The confirm lands after recompute read its inputs but before it writes.
+    return LedgerEntry.create({ lab: lab._id, type: 'DUES_PAYMENT', amount: -300 }).then(() => q);
+  };
+  try {
+    await recomputeLabDues(lab._id, NOW, { log: quiet });
+  } finally { Lab.findById = origFindById; }
+  assert.equal(injected, true);
+  assert.equal((await Lab.findById(lab._id)).bookingsPausedForDues, false);
+  assert.equal((await Statement.findById(s._id)).status, 'PAID');
 });

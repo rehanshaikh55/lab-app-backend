@@ -114,28 +114,39 @@ export const confirmDuesPayment = async ({ labId, statementId, amount, adminId, 
   return Statement.findById(claimed._id);
 };
 
-// Writes off a closed statement's dues. The ADJUSTMENT credit is attached to the waived statement
-// itself (so it is not counted again as a credit in a later week) and its closing balance follows.
+// Writes off a closed statement's dues. The ADJUSTMENT (-periodNet) is created already attached to
+// the waived statement, so it is not counted again as a credit in a later week, and later
+// statements pick it up through their openingBalance. The waived statement's own closingBalance is
+// left as closed; `waivedAmount` records the write-off (shown on its own line, not as a payment).
+// Any payment claim awaiting confirmation is dropped. If the ledger write fails, the status change
+// is reverted.
 export const waiveStatement = async ({ statementId, adminId, note, now = new Date() }) => {
   const notFound = () => Errors.NOT_FOUND('Statement');
   const trimmed = typeof note === 'string' ? note.trim() : '';
   if (!trimmed) throw Errors.VALIDATION_ERROR('A note explaining the waiver is required');
-  const statement = await Statement.findOneAndUpdate(
+  const original = await Statement.findOneAndUpdate(
     { _id: validId(statementId, notFound), closedAt: { $ne: null }, periodNet: { $gt: 0 }, status: { $in: ['OPEN', 'PART_PAID', 'OVERDUE'] } },
-    { $set: { status: 'WAIVED' } },
-    { new: true },
+    [{ $set: { status: 'WAIVED', pendingPayment: null, waivedAmount: '$periodNet', paymentLink: null } }],
+    { new: false },
   );
-  if (!statement) {
+  if (!original) {
     if (!(await Statement.exists({ _id: statementId }))) throw notFound();
     throw Errors.CONFLICT('Only a closed statement with dues outstanding can be waived');
   }
-  await LedgerEntry.create({
-    lab: statement.lab, statement: statement._id, type: 'ADJUSTMENT', amount: -statement.periodNet, createdBy: adminId,
-    note: `Waived statement ${statement.code}: ${trimmed}`,
-  });
-  await Statement.updateOne({ _id: statement._id }, { $inc: { closingBalance: -statement.periodNet }, $set: { paymentLink: null } });
-  await recomputeLabDues(statement.lab, now);
-  return Statement.findById(statement._id);
+  try {
+    await LedgerEntry.create({
+      lab: original.lab, statement: original._id, type: 'ADJUSTMENT', amount: -original.periodNet, createdBy: adminId,
+      note: `Waived statement ${original.code}: ${trimmed}`,
+    });
+  } catch (err) {
+    await Statement.updateOne({ _id: original._id, status: 'WAIVED' }, { $set: {
+      status: original.status, pendingPayment: original.pendingPayment ?? null,
+      waivedAmount: original.waivedAmount ?? 0, paymentLink: original.paymentLink ?? null,
+    } });
+    throw err;
+  }
+  await recomputeLabDues(original.lab, now);
+  return Statement.findById(original._id);
 };
 
 // Keeps a lab live despite overdue dues until `until` (null clears it). Recomputing at once applies

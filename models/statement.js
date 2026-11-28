@@ -26,6 +26,7 @@ const statementSchema = new mongoose.Schema({
     dueToLabzy:            { type: Number, default: 0 },
   },
   amountPaid:     { type: Number, default: 0 },
+  waivedAmount:   { type: Number, default: 0 },          // set when an admin waives the statement (its ADJUSTMENT credit)
   dueDate:        { type: Date, required: true },        // periodEnd + 7 days
   status:         { type: String, enum: STATEMENT_STATUSES, default: 'OPEN' },
   pendingPayment: { type: pendingPaymentSchema, default: null },

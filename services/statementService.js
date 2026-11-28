@@ -96,6 +96,7 @@ export const statementSummary = (statement) => ({
   thisWeek: statement.periodNet,
   paymentsReceived: statement.closingBalance - statement.openingBalance - statement.periodNet,
   closingBalance: statement.closingBalance,
+  ...(statement.waivedAmount > 0 ? { waived: statement.waivedAmount } : {}), // shown on its own line, not as a payment
 });
 
 const computeFromEntries = (entries) => {
@@ -166,6 +167,7 @@ export const renderStatementPdf = async ({ statement, lab, lines }) => {
     .text(`Opening balance: ${rupees(sum.openingBalance)}`)
     .text(`This week: ${rupees(sum.thisWeek)}`)
     .text(`Payments received: ${rupees(sum.paymentsReceived)}`);
+  if (sum.waived) doc.text(`Waived by Labzy: ${rupees(sum.waived)}`);
   for (const p of lines.filter((l) => l.kind === 'PAYMENT')) {
     doc.text(`    ${formatIstDate(p.date)}  ${p.note ?? ''}  ${rupees(p.dueToLabzy)}`);
   }
@@ -347,7 +349,7 @@ export const runWeeklyStatements = async ({ now = new Date(), log = consoleLog }
 
 // What the owner sees: a reported-but-unconfirmed payment shows as PENDING_CONFIRMATION.
 export const statementDisplayStatus = (statement) =>
-  (statement.pendingPayment != null && statement.status !== 'PAID' ? 'PENDING_CONFIRMATION' : statement.status);
+  (statement.pendingPayment != null && !['PAID', 'WAIVED'].includes(statement.status) ? 'PENDING_CONFIRMATION' : statement.status);
 
 const UTR_RE = /^[A-Za-z0-9]{6,30}$/;
 const UNPAID_STATUSES = ['OPEN', 'PART_PAID', 'OVERDUE'];
@@ -385,51 +387,80 @@ const tellOwnerQuietly = async ({ lab, event, title, body, log }) => {
   }
 };
 
+// The inputs a recompute depends on besides the statements' own amounts: confirmed payments and
+// waivers. Read at the start and again just before writing, to catch a concurrent confirm / waive.
+const duesFingerprint = async (labId) => {
+  const [[pay], waived] = await Promise.all([
+    LedgerEntry.aggregate([{ $match: { lab: labId, type: 'DUES_PAYMENT' } }, { $group: { _id: null, sum: { $sum: '$amount' }, count: { $sum: 1 } } }]),
+    Statement.countDocuments({ lab: labId, status: 'WAIVED' }),
+  ]);
+  return { sum: pay?.sum ?? 0, count: pay?.count ?? 0, waived };
+};
+const sameFingerprint = (a, b) => a.sum === b.sum && a.count === b.count && a.waived === b.waived;
+const MAX_RECOMPUTE_ATTEMPTS = 3;
+
 // Re-derives every closed statement's paid amount and status from the ledger (FIFO), then
 // pauses or unpauses the lab. Safe to run any time and repeatedly: it only $sets status/amountPaid
 // (never touching pendingPayment) on statements that are not WAIVED. An unexpired
-// `duesPauseOverrideUntil` forces the lab live. Returns { pause, paused }.
+// `duesPauseOverrideUntil` forces the lab live. If a payment or waiver lands between reading the
+// inputs and writing, the result is stale: nothing is written and it recomputes (bounded retries),
+// so a stale "overdue" can never re-pause a lab that has just paid. Returns { pause, paused }.
 export const recomputeLabDues = async (labId, now = new Date(), { log = consoleLog } = {}) => {
   const id = new mongoose.Types.ObjectId(String(idOf(labId)));
-  const [statements, [paid], settings] = await Promise.all([
-    Statement.find({ lab: id, closedAt: { $ne: null } }).sort({ periodStart: 1 }).lean(),
-    LedgerEntry.aggregate([{ $match: { lab: id, type: 'DUES_PAYMENT' } }, { $group: { _id: null, sum: { $sum: '$amount' } } }]),
-    getPlatformSettings(),
-  ]);
-  const { updates, pause } = allocateDues({
-    statements: statements.map((s) => ({ id: s._id, periodStart: s.periodStart, periodNet: s.periodNet, dueDate: s.dueDate, status: s.status })),
-    paymentsTotal: -(paid?.sum ?? 0), now, graceDays: settings.duesGraceDays ?? 14,
-  });
-  const before = new Map(statements.map((s) => [String(s._id), s]));
-  for (const u of updates) {
-    const old = before.get(String(u.id));
-    if (old.status === u.status && old.amountPaid === u.amountPaid) continue;
-    await Statement.updateOne({ _id: u.id, status: { $ne: 'WAIVED' } }, { $set: { status: u.status, amountPaid: u.amountPaid } });
-  }
-
-  const lab = await Lab.findById(id);
-  if (!lab) return { pause, paused: false };
-  const overridden = lab.duesPauseOverrideUntil && lab.duesPauseOverrideUntil > now;
-  const shouldPause = pause && !overridden;
-  if (lab.bookingsPausedForDues !== shouldPause) {
-    // A document save (not updateOne) so the lab's visibility hook runs when it becomes public again.
-    lab.bookingsPausedForDues = shouldPause;
-    await lab.save();
-    await tellOwnerQuietly(shouldPause ? {
-      lab, log, event: 'BOOKINGS_PAUSED_FOR_DUES', title: 'Bookings paused',
-      body: `${lab.name} is hidden from patients until your overdue Labzy dues are paid.`,
-    } : {
-      lab, log, event: 'BOOKINGS_RESUMED', title: 'Bookings resumed',
-      body: `${lab.name} is visible to patients again.`,
+  for (let attempt = 1; attempt <= MAX_RECOMPUTE_ATTEMPTS; attempt += 1) {
+    const [statements, fingerprint, settings] = await Promise.all([
+      Statement.find({ lab: id, closedAt: { $ne: null } }).sort({ periodStart: 1 }).lean(),
+      duesFingerprint(id),
+      getPlatformSettings(),
+    ]);
+    const { updates, pause } = allocateDues({
+      statements: statements.map((s) => ({ id: s._id, periodStart: s.periodStart, periodNet: s.periodNet, dueDate: s.dueDate, status: s.status })),
+      paymentsTotal: -fingerprint.sum, now, graceDays: settings.duesGraceDays ?? 14,
     });
+
+    const lab = await Lab.findById(id);
+    if (!lab) return { pause, paused: false };
+    if (!sameFingerprint(fingerprint, await duesFingerprint(id))) {
+      log.warn(`dues recompute for lab ${id}: payments changed mid-run, retrying (${attempt}/${MAX_RECOMPUTE_ATTEMPTS})`);
+      continue;
+    }
+
+    const before = new Map(statements.map((s) => [String(s._id), s]));
+    for (const u of updates) {
+      const old = before.get(String(u.id));
+      if (old.status === u.status && old.amountPaid === u.amountPaid) continue;
+      await Statement.updateOne({ _id: u.id, status: { $ne: 'WAIVED' } }, { $set: { status: u.status, amountPaid: u.amountPaid } });
+    }
+    const overridden = lab.duesPauseOverrideUntil && lab.duesPauseOverrideUntil > now;
+    const shouldPause = pause && !overridden;
+    if (lab.bookingsPausedForDues !== shouldPause) {
+      // A document save (not updateOne) so the lab's visibility hook runs when it becomes public again.
+      lab.bookingsPausedForDues = shouldPause;
+      await lab.save();
+      await tellOwnerQuietly(shouldPause ? {
+        lab, log, event: 'BOOKINGS_PAUSED_FOR_DUES', title: 'Bookings paused',
+        body: `${lab.name} is hidden from patients until your overdue Labzy dues are paid.`,
+      } : {
+        lab, log, event: 'BOOKINGS_RESUMED', title: 'Bookings resumed',
+        body: `${lab.name} is visible to patients again.`,
+      });
+    }
+    return { pause, paused: shouldPause };
   }
-  return { pause, paused: shouldPause };
+  // Payments kept changing; whoever made the last change recomputes after it, so leave the state alone.
+  log.warn(`dues recompute for lab ${id}: gave up after ${MAX_RECOMPUTE_ATTEMPTS} attempts, left unchanged`);
+  return { pause: null, paused: null };
 };
 
 // Daily: recompute every lab that has an unpaid closed statement (so a lab crosses the grace
-// threshold even when nothing else touches it). A failing lab is logged, never aborts the loop.
+// threshold even when nothing else touches it) plus every lab currently paused (so one whose
+// statements are all PAID/WAIVED is unpaused). A failing lab is logged, never aborts the loop.
 export const runDuesEnforcement = async ({ now = new Date(), log = consoleLog } = {}) => {
-  const labIds = await Statement.distinct('lab', { closedAt: { $ne: null }, status: { $in: UNPAID_STATUSES } });
+  const [unpaid, paused] = await Promise.all([
+    Statement.distinct('lab', { closedAt: { $ne: null }, status: { $in: UNPAID_STATUSES } }),
+    Lab.find({ bookingsPausedForDues: true }).distinct('_id'),
+  ]);
+  const labIds = [...new Map([...unpaid, ...paused].map((l) => [String(l), l])).values()];
   let processed = 0;
   let failed = 0;
   for (const labId of labIds) {
