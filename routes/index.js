@@ -2,6 +2,7 @@ import { authRoutes } from "./authRoutes.js";
 import { profileRoutes } from "./profileRoutes.js";
 import { partnerRoutes } from "./partnerRoutes.js";
 import { partnerLabRoutes } from "./partnerLabRoutes.js";
+import { partnerEarningsRoutes } from "./partnerEarningsRoutes.js";
 import { reportRoutes } from "./reportRoutes.js";
 import { bookingRoutes } from "./bookingRoutes.js";
 import { assistantRoutes } from "./assistantRoutes.js";
@@ -26,6 +27,7 @@ export const registerRoutes = async (fastify) => {
   fastify.register(profileRoutes,      { prefix });
   fastify.register(partnerRoutes,      { prefix });
   fastify.register(partnerLabRoutes,   { prefix });
+  fastify.register(partnerEarningsRoutes, { prefix });
   fastify.register(reportRoutes,       { prefix });
   fastify.register(bookingRoutes,      { prefix });
   fastify.register(assistantRoutes,    { prefix });

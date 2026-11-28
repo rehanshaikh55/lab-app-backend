@@ -365,13 +365,13 @@ export const markStatementPaid = async ({ lab, statementId, amount, utr }) => {
 
   const labId = idOf(lab);
   const updated = await Statement.findOneAndUpdate(
-    { _id: statementId, lab: labId, status: { $nin: ['PAID', 'WAIVED'] }, pendingPayment: null },
+    { _id: statementId, lab: labId, closedAt: { $ne: null }, status: { $nin: ['PAID', 'WAIVED'] }, pendingPayment: null },
     { $set: { pendingPayment: { amount, utr: trimmedUtr, at: new Date() } } },
     { new: true },
   );
   if (updated) return updated;
 
-  const existing = await Statement.findOne({ _id: statementId, lab: labId }).lean();
+  const existing = await Statement.findOne({ _id: statementId, lab: labId, closedAt: { $ne: null } }).lean();
   if (!existing) throw Errors.NOT_FOUND('Statement', instance);
   if (existing.status === 'PAID' || existing.status === 'WAIVED') {
     throw Errors.CONFLICT(`This statement is already ${existing.status.toLowerCase()}`);
