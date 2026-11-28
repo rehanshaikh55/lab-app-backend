@@ -4,7 +4,7 @@ import Lab from '../models/lab.js';
 import Test from '../models/test.js';
 import { storage } from '../integrations/storage/storage.js';
 import { Errors } from '../common/errors.js';
-import { assertTransition, buildTimeline } from './_shared/transitions.js';
+import { assertTransition, buildTimeline, saveTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
 import { addMinutes, weekdayName } from './_shared/slotTime.js';
 import { reserveSlot, releaseSlot } from './slotCapacityService.js';
@@ -192,7 +192,7 @@ export const cancelBooking = async ({ user, bookingId, reason }) => {
     }
   }
 
-  await booking.save();
+  await saveTransition(booking, fromStatus);
   await recordEvent({ booking, fromStatus, toStatus: 'CANCELLED', actorType: 'CUSTOMER', actorId: user._id, reason: booking.cancelReason });
   await releaseSlot({ labId: booking.lab, scheduledDate: booking.scheduledDate, slotStart: booking.slot.start });
   notifyBookingStatus(booking).catch(() => {});

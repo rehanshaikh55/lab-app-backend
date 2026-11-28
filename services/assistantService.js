@@ -1,7 +1,7 @@
 import Booking from '../models/booking.js';
 import LabAssistant from '../models/labAssistant.js';
 import { Errors } from '../common/errors.js';
-import { assertTransition, buildTimeline } from './_shared/transitions.js';
+import { assertTransition, buildTimeline, saveTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
 import { notifyBookingStatus } from './notificationService.js';
 
@@ -48,7 +48,7 @@ export const verifyVisitOtp = async ({ userId, bookingId, otp }) => {
   const fromStatus = booking.status;
   booking.visitOtpVerifiedAt = new Date();
   booking.status = 'COLLECTED';
-  await booking.save();
+  await saveTransition(booking, fromStatus);
   await recordEvent({ booking, fromStatus, toStatus: 'COLLECTED', actorType: 'LAB_ASSISTANT', actorId: userId,
     reason: 'visit-otp-verified' });
   notifyBookingStatus(booking).catch(() => {});

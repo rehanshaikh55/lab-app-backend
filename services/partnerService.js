@@ -6,7 +6,7 @@ import LabAssistant from '../models/labAssistant.js';
 import { storage } from '../integrations/storage/storage.js';
 import { Errors } from '../common/errors.js';
 import { readUploadBuffer } from './_shared/readUpload.js';
-import { assertTransition } from './_shared/transitions.js';
+import { assertTransition, saveTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
 import { toPartnerBooking } from './_shared/partnerBooking.js';
 import { getPartnerLab } from './partnerLabService.js';
@@ -125,7 +125,7 @@ export const acceptBooking = async ({ user, labId, bookingId }) => {
   assertTransition(booking.status, 'CONFIRMED', `Cannot confirm a ${booking.status} booking`);
   const fromStatus = booking.status;
   booking.status = 'CONFIRMED';
-  await booking.save();
+  await saveTransition(booking, fromStatus);
   await recordEvent({ booking, fromStatus, toStatus: 'CONFIRMED', actorType: actorTypeOf(user), actorId: user._id });
   notifyBookingStatus(booking).catch(() => {});
   return toPartnerBooking(booking);
@@ -138,7 +138,7 @@ export const rejectBooking = async ({ user, labId, bookingId, reason }) => {
   booking.status = 'CANCELLED';
   booking.cancelBy = 'LAB';
   booking.cancelReason = reason || 'Rejected by lab';
-  await booking.save();
+  await saveTransition(booking, fromStatus);
   await recordEvent({ booking, fromStatus, toStatus: 'CANCELLED', actorType: actorTypeOf(user), actorId: user._id, reason: booking.cancelReason });
   await releaseSlot({ labId: booking.lab, scheduledDate: booking.scheduledDate, slotStart: booking.slot.start });
   notifyBookingStatus(booking).catch(() => {});
@@ -153,7 +153,7 @@ const advance = async ({ user, labId, bookingId, toStatus, allowedFrom }) => {
   assertTransition(booking.status, toStatus, `Cannot move booking from ${booking.status} to ${toStatus}`);
   const fromStatus = booking.status;
   booking.status = toStatus;
-  await booking.save();
+  await saveTransition(booking, fromStatus);
   await recordEvent({ booking, fromStatus, toStatus, actorType: actorTypeOf(user), actorId: user._id });
   notifyBookingStatus(booking).catch(() => {});
   return toPartnerBooking(booking);

@@ -253,3 +253,78 @@ test('LedgerEntry is append-only: updates and deletes are refused, except settin
   assert.equal(String(reloaded.statement), String(statementId));
   assert.equal(reloaded.amount, 129);
 });
+
+// ---- Fix round 1 -------------------------------------------------------------------------
+
+test('once-per-booking index uses an equality partial filter on oncePerBooking (MongoDB < 6 safe)', async () => {
+  const indexes = await LedgerEntry.collection.indexes();
+  const unique = indexes.find((i) => i.unique && i.key.booking === 1 && i.key.type === 1);
+  assert.ok(unique, 'unique {booking, type} index exists');
+  assert.deepEqual(unique.partialFilterExpression, { oncePerBooking: true });
+
+  const b = await makeBooking();
+  const earned = await LedgerEntry.create({ lab: lab._id, booking: b._id, type: 'BOOKING_EARNED', amount: 129 });
+  assert.equal(earned.oncePerBooking, true);
+  await assert.rejects(
+    LedgerEntry.create({ lab: lab._id, booking: b._id, type: 'BOOKING_EARNED', amount: 129 }),
+    (err) => err.code === 11000,
+  );
+  // Other types are not limited: two adjustments on one booking are fine.
+  const adj1 = await LedgerEntry.create({ lab: lab._id, booking: b._id, type: 'ADJUSTMENT', amount: 5 });
+  await LedgerEntry.create({ lab: lab._id, booking: b._id, type: 'ADJUSTMENT', amount: -5 });
+  assert.equal(adj1.oncePerBooking, undefined);
+});
+
+test('connectDB builds the ledger indexes and fails startup loudly if that fails', async (t) => {
+  const mongoose = (await import('mongoose')).default;
+  const { connectDB } = await import('../config/connect.js');
+  t.mock.method(mongoose, 'connect', async () => mongoose);
+  const createIndexes = t.mock.method(LedgerEntry, 'createIndexes', async () => { throw new Error('index build failed'); });
+  await assert.rejects(connectDB('mongodb://unused'), /LedgerEntry indexes/);
+  createIndexes.mock.mockImplementation(async () => {});
+  await connectDB('mongodb://unused');
+  assert.equal(createIndexes.mock.callCount(), 2, 'retried after the failed start and built on success');
+});
+
+test('race: lab collects, then a customer cancel from a stale CONFIRMED copy → 409, ledger matches COLLECTED', async (t) => {
+  const b = await makeBooking();
+  const stale = await Booking.findById(b._id);
+  assert.equal((await call('POST', `/api/partner/bookings/${b._id}/mark-collected`, ownerToken)).statusCode, 200);
+  t.mock.method(Booking, 'findById', async () => stale);
+  const cancel = await call('POST', `/api/bookings/${b._id}/cancel`, customerToken, { payload: {} });
+  t.mock.restoreAll();
+  assert.equal(cancel.statusCode, 409);
+  assert.equal(cancel.json().type, ERR('INVALID_BOOKING_TRANSITION'));
+  assert.equal((await Booking.findById(b._id)).status, 'COLLECTED');
+  assert.equal(await BookingEvent.countDocuments({ booking: b._id, toStatus: 'CANCELLED' }), 0);
+  assert.equal(await getLabBalance(lab._id), 129);
+});
+
+test('race: customer cancels, then lab collects from a stale CONFIRMED copy → 409, no BOOKING_EARNED', async (t) => {
+  const b = await makeBooking();
+  const stale = await Booking.findById(b._id);
+  assert.equal((await call('POST', `/api/bookings/${b._id}/cancel`, customerToken, { payload: {} })).statusCode, 200);
+  t.mock.method(Booking, 'findOne', async () => stale);
+  const collect = await call('POST', `/api/partner/bookings/${b._id}/mark-collected`, ownerToken);
+  t.mock.restoreAll();
+  assert.equal(collect.statusCode, 409);
+  assert.equal((await Booking.findById(b._id)).status, 'CANCELLED');
+  assert.equal(await BookingEvent.countDocuments({ booking: b._id, toStatus: 'COLLECTED' }), 0);
+  assert.equal(await LedgerEntry.countDocuments({}), 0);
+  assert.equal(await getLabBalance(lab._id), 0);
+});
+
+test('saveTransition is a compare-and-set on status', async () => {
+  const { saveTransition } = await import('../services/_shared/transitions.js');
+  const b = await makeBooking();
+  const a1 = await Booking.findById(b._id);
+  const a2 = await Booking.findById(b._id);
+  a1.status = 'COLLECTED';
+  await saveTransition(a1, 'CONFIRMED');
+  a2.status = 'CANCELLED';
+  await assert.rejects(saveTransition(a2, 'CONFIRMED'), (err) => err.code === 'INVALID_BOOKING_TRANSITION' && err.statusCode === 409);
+  assert.equal((await Booking.findById(b._id)).status, 'COLLECTED');
+  // The guard is per call: a later ordinary save on the winning copy is unaffected.
+  a1.visitNotes = 'ok';
+  await a1.save();
+});

@@ -80,5 +80,8 @@ export const start = async () => {
 
 // Run only when executed directly (not when imported by tests)
 if (process.argv[1] && process.argv[1].endsWith('app.js')) {
-  start();
+  start().catch((err) => {
+    console.error('Startup failed:', err);
+    process.exit(1);
+  });
 }

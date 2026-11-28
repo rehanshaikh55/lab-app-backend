@@ -1,4 +1,16 @@
 import mongoose from "mongoose";
+import LedgerEntry from "../models/ledgerEntry.js";
+
+// The ledger's unique {booking, type} index is what stops a lab being billed twice for one
+// booking. Mongoose's autoIndex fails silently, so build it explicitly and refuse to start
+// without it.
+const ensureCriticalIndexes = async () => {
+  try {
+    await LedgerEntry.createIndexes();
+  } catch (err) {
+    throw new Error(`Failed to build LedgerEntry indexes; refusing to start: ${err.message}`, { cause: err });
+  }
+};
 
 let cached = global.__mongooseConn;
 if (!cached) cached = global.__mongooseConn = { conn: null, promise: null };
@@ -9,8 +21,9 @@ export const connectDB = async (uri) => {
   if (!cached.promise) {
     cached.promise = mongoose
       .connect(uri, { bufferCommands: false })
-      .then((m) => {
+      .then(async (m) => {
         console.log("database connected ✅");
+        await ensureCriticalIndexes();
         return m;
       })
       .catch((err) => {

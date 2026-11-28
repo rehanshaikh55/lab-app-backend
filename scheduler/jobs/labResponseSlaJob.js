@@ -3,6 +3,7 @@ import Lab from '../../models/lab.js';
 import { releaseSlot } from '../../services/slotCapacityService.js';
 import { notifyBookingStatus } from '../../services/notificationService.js';
 import { recordEvent } from '../../services/_shared/events.js';
+import { saveTransition } from '../../services/_shared/transitions.js';
 
 // PRD §6.4 FR-10: if a lab doesn't respond to a PENDING booking within its response SLA, auto
 // cancel with full refund (slot release). `createdAt <= now - 1h` is just a cheap Mongo-level
@@ -23,7 +24,13 @@ export const runLabResponseSlaSweep = async ({ now = new Date(), log } = {}) => 
     b.status = 'CANCELLED';
     b.cancelBy = 'SYSTEM';
     b.cancelReason = 'Lab did not respond within SLA';
-    await b.save();
+    try {
+      await saveTransition(b, fromStatus);
+    } catch (err) {
+      // The lab acted on it after we loaded it: leave it alone.
+      if (err?.code === 'INVALID_BOOKING_TRANSITION') continue;
+      throw err;
+    }
     await releaseSlot({ labId: b.lab, scheduledDate: b.scheduledDate, slotStart: b.slot.start });
     await recordEvent({ booking: b, fromStatus, toStatus: 'CANCELLED', actorType: 'SYSTEM',
       reason: 'lab-response-sla' });

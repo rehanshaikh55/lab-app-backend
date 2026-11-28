@@ -38,3 +38,21 @@ export const buildTimeline = (status) => {
     label, state: i < idx ? 'done' : i === idx ? 'active' : 'pending',
   }));
 };
+
+// Persists a status change only if the booking is still `fromStatus` in the database (atomic
+// compare-and-set via Mongoose's doc.$where on save). Two requests that both loaded the same
+// booking — e.g. a customer cancel and a lab mark-collected — can no longer both win: the
+// later save matches nothing and gets a 409, before any event or ledger entry is written.
+export const saveTransition = async (booking, fromStatus) => {
+  booking.$where = { status: fromStatus };
+  try {
+    await booking.save();
+  } catch (err) {
+    if (err?.name === 'DocumentNotFoundError') {
+      throw Errors.INVALID_BOOKING_TRANSITION(`Booking is no longer ${fromStatus}; it was changed by someone else`);
+    }
+    throw err;
+  } finally {
+    booking.$where = undefined;
+  }
+};

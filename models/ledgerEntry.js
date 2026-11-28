@@ -19,13 +19,21 @@ const ledgerEntrySchema = new mongoose.Schema({
   amount:    { type: Number, required: true },
   note:      { type: String },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  // Derived from `type` on create (never set by callers). true only for ONCE_PER_BOOKING_TYPES;
+  // it exists so the unique index can use an equality partial filter, which every MongoDB
+  // version supports (`$in` in partialFilterExpression needs 6.0+).
+  oncePerBooking: { type: Boolean },
 }, { timestamps: true });
+
+ledgerEntrySchema.pre('validate', function markOncePerBooking() {
+  if (this.isNew) this.oncePerBooking = ONCE_PER_BOOKING_TYPES.includes(this.type) ? true : undefined;
+});
 
 ledgerEntrySchema.index({ lab: 1, createdAt: 1 });
 ledgerEntrySchema.index({ statement: 1 });
 ledgerEntrySchema.index(
   { booking: 1, type: 1 },
-  { unique: true, partialFilterExpression: { type: { $in: ONCE_PER_BOOKING_TYPES } } },
+  { unique: true, partialFilterExpression: { oncePerBooking: true } },
 );
 
 // ---- Append-only guard -------------------------------------------------------------------
