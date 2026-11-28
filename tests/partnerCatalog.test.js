@@ -332,3 +332,32 @@ test('there is no DELETE for tests or packages', async () => {
   assert.equal((await call('DELETE', `/partner/tests/${t._id}`, ownerToken)).statusCode, 404);
   assert.equal(await Test.countDocuments(), 1);
 });
+
+test('public packages list and slug lookup only expose packages of public labs', async () => {
+  const mk = async (name, labDoc) => {
+    const t = await Test.create({ lab: labDoc._id, name: `T-${name}`, price: 10 });
+    return HealthPackage.create({ lab: labDoc._id, name, slug: `slug-${name}`, tests: [t._id], price: 10 });
+  };
+  const loc = { type: 'Point', coordinates: [77, 12] };
+  const mkLab = async (extra) => Lab.create({
+    owner: (await User.create({ name: 'X', email: `${Math.random()}@x.com`, roles: ['LAB_OWNER'] }))._id,
+    name: 'L', location: loc, isActive: true, ...extra,
+  });
+  const good = await mk('good', lab);
+  const draft = await mk('draft', await mkLab({ onboardingStatus: 'DRAFT' }));
+  const submitted = await mk('submitted', await mkLab({ onboardingStatus: 'SUBMITTED' }));
+  const paused = await mk('paused', await mkLab({ onboardingStatus: 'APPROVED', bookingsPausedForDues: true }));
+  const inactive = await mk('inactive', await mkLab({ onboardingStatus: 'APPROVED', isActive: false }));
+  const tpl = await makeTemplate();
+
+  const list = await call('GET', '/packages', custToken);
+  assert.equal(list.statusCode, 200);
+  const listed = list.json().packages.map((p) => p._id);
+  assert.deepEqual(listed, [String(good._id)]);
+  assert.equal(list.json().total, 1);
+
+  assert.equal((await call('GET', `/packages/${good.slug}`, custToken)).statusCode, 200);
+  for (const p of [draft, submitted, paused, inactive, tpl]) {
+    assert.equal((await call('GET', `/packages/${p.slug}`, custToken)).statusCode, 404, p.slug);
+  }
+});
