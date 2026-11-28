@@ -13,10 +13,11 @@ import { invalidatePlatformSettingsCache } from '../services/platformSettingsSer
 import { computePricing } from '../services/_shared/pricing.js';
 import { istWeekBounds } from '../services/_shared/dues.js';
 import {
-  buildUpiLink, closeWeekForLab, runWeeklyStatements, getStatementLines, renderStatementPdf,
+  buildUpiLink, closeWeekForLab, runWeeklyStatements, getStatementLines, renderStatementPdf, statementSummary,
 } from '../services/statementService.js';
 import { runWeeklyStatementJob } from '../scheduler/jobs/weeklyStatementJob.js';
 import { storage } from '../integrations/storage/storage.js';
+import { initScheduler } from '../scheduler/index.js';
 
 let app, owner, lab, otherLab, labTest, customer;
 
@@ -145,21 +146,70 @@ test('closing a week attaches entries and computes totals and dueDate', async ()
   assert.match(notes[0].body, /Statement of dues/);
 });
 
-test('statement lines are owner-safe: date, booking code, patient pays, you earn, due to Labzy; note when no booking', async () => {
+test('statement lines are owner-safe: booking lines carry no per-booking Due to Labzy; other lines keep their amount', async () => {
   const a = await makeBooking({ pricing: STANDARD });
+  const kept = await makeBooking({ status: 'CANCELLED' });
+  await Booking.updateOne({ _id: kept._id }, { $set: { collectedPayment: { amount: 200, method: 'CASH', at: IN_W1 } } });
   await entry({ booking: a });
   await entry({ type: 'ADJUSTMENT', amount: 10, note: 'Manual fix', createdAt: new Date(IN_W1.getTime() + 1000) });
+  await entry({ booking: kept, type: 'KEPT_FEE_COMMISSION', amount: 30, note: 'Commission on ₹200 fee kept (CANCELLED)', createdAt: new Date(IN_W1.getTime() + 2000) });
   const s = await closeWeekForLab({ lab, periodStart: W1.start, periodEnd: W1.end, log: quietLog() });
   const lines = await getStatementLines(s._id);
-  assert.deepEqual(Object.keys(lines[0]).sort(), ['bookingCode', 'date', 'dueToLabzy', 'note', 'patientPays', 'youEarn']);
+
+  // Booking line: date, booking code, patient pays, you earn — and no dueToLabzy key at all.
+  assert.deepEqual(Object.keys(lines[0]).sort(), ['bookingCode', 'date', 'kind', 'note', 'patientPays', 'youEarn']);
+  assert.equal(lines[0].kind, 'BOOKING');
   assert.equal(lines[0].bookingCode, a.code);
   assert.equal(lines[0].patientPays, 1079);
   assert.equal(lines[0].youEarn, 950);
-  assert.equal(lines[0].dueToLabzy, 129);
+  assert.ok(!('dueToLabzy' in lines[0]));
+
+  assert.equal(lines[1].kind, 'ADJUSTMENT');
   assert.equal(lines[1].bookingCode, null);
   assert.equal(lines[1].note, 'Manual fix');
   assert.equal(lines[1].dueToLabzy, 10);
+
+  assert.equal(lines[2].kind, 'FEE');
+  assert.equal(lines[2].bookingCode, kept.code);
+  assert.equal(lines[2].note, 'Cancellation fee kept');
+  assert.equal(lines[2].dueToLabzy, 30);
+  assert.equal(lines[2].patientPays, null);
+  assert.equal(lines[2].youEarn, null);
+
   assert.ok(!/commission|owedToLabzy/i.test(JSON.stringify(lines)));
+  // Totals row still shows the full Due to Labzy for the period.
+  assert.equal(s.totals.dueToLabzy, 129 + 10 + 30);
+});
+
+test('dues payments: periodNet excludes them, closing = opening + periodNet + payments; summary adds up', async () => {
+  await entry({ booking: await makeBooking() }); // +129 in W1
+  await runWeeklyStatements({ now: AFTER_W1, log: quietLog() });
+  await entry({ booking: await makeBooking(), createdAt: IN_W2 }); // +129 in W2
+  await entry({ type: 'DUES_PAYMENT', amount: -100, note: 'UPI UTR 1234', createdAt: new Date(IN_W2.getTime() + 1000) });
+  await runWeeklyStatements({ now: AFTER_W2, log: quietLog() });
+
+  const s = await Statement.findOne({ lab: lab._id, periodStart: W2.start });
+  assert.equal(s.openingBalance, 129);
+  assert.equal(s.periodNet, 129, 'periodNet excludes DUES_PAYMENT');
+  assert.equal(s.totals.dueToLabzy, 129);
+  assert.equal(s.closingBalance, 129 + 129 - 100);
+
+  const summary = statementSummary(s);
+  assert.deepEqual(summary, { openingBalance: 129, thisWeek: 129, paymentsReceived: -100, closingBalance: 158 });
+  assert.equal(summary.openingBalance + summary.thisWeek + summary.paymentsReceived, summary.closingBalance);
+
+  const lines = await getStatementLines(s._id);
+  const payment = lines.find((l) => l.kind === 'PAYMENT');
+  assert.equal(payment.dueToLabzy, -100);
+  // The table (non-payment lines) Due to Labzy agrees with the totals row once hidden booking
+  // amounts are counted: listed non-booking amounts + booking amounts = periodNet.
+  const listedNonBooking = lines.filter((l) => l.kind !== 'PAYMENT' && l.kind !== 'BOOKING')
+    .reduce((sum, l) => sum + l.dueToLabzy, 0);
+  assert.equal(listedNonBooking, 0);
+  assert.equal(lines.filter((l) => l.kind === 'PAYMENT').reduce((sum, l) => sum + l.dueToLabzy, 0), summary.paymentsReceived);
+
+  const buf = await renderStatementPdf({ statement: s, lab, lines });
+  assert.equal(buf.subarray(0, 4).toString(), '%PDF');
 });
 
 test('labs with no entries ever get no statement', async () => {
@@ -358,4 +408,52 @@ test('statement is set once: updates must filter on statement: null; reassigning
   const r = await LedgerEntry.updateMany({ _id: e._id, statement: null }, { $set: { statement: other } });
   assert.equal(r.modifiedCount, 0);
   assert.equal(String((await LedgerEntry.findById(e._id)).statement), String(s._id));
+});
+
+// ---- crash recovery / boot run ---------------------------------------------------------------
+
+test('a statement stuck mid-close for an older week is finished (oldest first) before the new week closes', async () => {
+  const b1 = await makeBooking();
+  await entry({ booking: b1 });
+  // Simulate a crash in W1's close: statement inserted, some entries attached, never finished.
+  const stuck = await Statement.create({
+    lab: lab._id, code: 'STM-202647-xxxx', periodStart: W1.start, periodEnd: W1.end,
+    dueDate: new Date(W1.end.getTime() + 7 * DAY),
+  });
+  await LedgerEntry.updateMany({ lab: lab._id, statement: null, createdAt: { $lt: W1.end } }, { $set: { statement: stuck._id } });
+  // An entry from W1 that the crashed run had not attached yet, and a W2 entry.
+  await entry({ type: 'ADJUSTMENT', amount: 11, note: 'w1 late', createdAt: new Date(IN_W1.getTime() + 1000) });
+  await entry({ booking: await makeBooking(), createdAt: IN_W2 });
+
+  const r = await runWeeklyStatements({ now: AFTER_W2, log: quietLog() }); // W2 is the last ended week
+  assert.equal(r.closed, 2);
+
+  const w1 = await Statement.findById(stuck._id);
+  assert.ok(w1.closedAt, 'stuck statement finished');
+  assert.equal(w1.openingBalance, 0);
+  assert.equal(w1.periodNet, 140);
+  assert.equal(w1.closingBalance, 140);
+  assert.equal(w1.totals.bookings, 1);
+  assert.equal(w1.status, 'OPEN');
+  assert.ok(w1.paymentLink);
+
+  const w2 = await Statement.findOne({ lab: lab._id, periodStart: W2.start });
+  assert.equal(w2.openingBalance, 140, 'W2 opens from the finished W1');
+  assert.equal(w2.periodNet, 129);
+  assert.equal(w2.closingBalance, 269);
+  assert.equal(await Notification.countDocuments({ event: 'STATEMENT_READY' }), 2);
+});
+
+test('initScheduler runs the weekly statements job shortly after boot', async () => {
+  await entry({ booking: await makeBooking(), createdAt: new Date(Date.now() - 30 * DAY) });
+  const fakeApp = { log: quietLog() };
+  const timers = initScheduler(fakeApp, { bootDelayMs: 10 });
+  try {
+    for (let i = 0; i < 200 && !(await Statement.exists({ lab: lab._id, closedAt: { $ne: null } })); i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(await Statement.exists({ lab: lab._id, closedAt: { $ne: null } }), 'boot run closed the last ended week');
+  } finally {
+    for (const t of timers) { clearInterval(t); clearTimeout(t); }
+  }
 });

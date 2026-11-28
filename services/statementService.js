@@ -57,33 +57,44 @@ export const reconcileLedger = async ({ log = consoleLog } = {}) => {
 };
 
 // ---- Lines (owner-safe) ----------------------------------------------------------------------
-// One line per attached entry. Booking entries show the booking's pricing snapshot (signed:
-// a reversal shows negative amounts); entries without a booking show their note.
+// One line per attached entry, with a `kind`:
+// - BOOKING (BOOKING_EARNED / BOOKING_REVERSAL): date, booking code, patient pays, you earn from the
+//   booking's pricing snapshot (a reversal is negative). No per-booking Due to Labzy (spec 6.1):
+//   the key is absent, and the PDF leaves that cell blank.
+// - FEE (KEPT_FEE_COMMISSION, "Cancellation fee kept"), ADJUSTMENT, PAYMENT (DUES_PAYMENT), and any
+//   other type: their own amount in Due to Labzy, with the note.
+const KIND_BY_TYPE = { DUES_PAYMENT: 'PAYMENT', KEPT_FEE_COMMISSION: 'FEE', ADJUSTMENT: 'ADJUSTMENT' };
+const BOOKING_TYPES = ['BOOKING_EARNED', 'BOOKING_REVERSAL'];
+
 const lineFor = (entry) => {
   const b = entry.booking;
-  const base = { date: entry.createdAt, bookingCode: null, patientPays: null, youEarn: null,
-    dueToLabzy: entry.amount, note: entry.note ?? null };
-  if (!b?.pricing || b.pricing.patientPays == null) return base;
-  const bookingCode = b.code || String(b._id);
-  if (entry.type === 'BOOKING_EARNED') {
-    return { ...base, bookingCode, patientPays: b.pricing.patientPays, youEarn: b.pricing.labEarns };
+  const bookingCode = b ? (b.code || String(b._id)) : null;
+  if (BOOKING_TYPES.includes(entry.type) && b?.pricing?.patientPays != null) {
+    const sign = entry.type === 'BOOKING_REVERSAL' ? -1 : 1;
+    return { kind: 'BOOKING', date: entry.createdAt, bookingCode,
+      patientPays: sign * b.pricing.patientPays, youEarn: sign * b.pricing.labEarns, note: entry.note ?? null };
   }
-  if (entry.type === 'BOOKING_REVERSAL') {
-    return { ...base, bookingCode, patientPays: -b.pricing.patientPays, youEarn: -b.pricing.labEarns };
-  }
-  if (entry.type === 'KEPT_FEE_COMMISSION') {
-    const fee = b.collectedPayment?.amount ?? 0;
-    return { ...base, bookingCode, patientPays: fee, youEarn: fee - entry.amount };
-  }
-  return { ...base, bookingCode };
+  return {
+    kind: KIND_BY_TYPE[entry.type] || 'OTHER', date: entry.createdAt, bookingCode,
+    patientPays: null, youEarn: null, dueToLabzy: entry.amount,
+    note: entry.type === 'KEPT_FEE_COMMISSION' ? 'Cancellation fee kept' : (entry.note ?? null),
+  };
 };
 
 const attachedEntries = (statementId) => LedgerEntry.find({ statement: statementId })
   .sort({ createdAt: 1, _id: 1 })
-  .populate({ path: 'booking', select: 'code pricing.patientPays pricing.labEarns collectedPayment.amount' })
+  .populate({ path: 'booking', select: 'code pricing.patientPays pricing.labEarns' })
   .lean();
 
 export const getStatementLines = async (statementId) => (await attachedEntries(statementId)).map(lineFor);
+
+// Balance block: Opening + This week + Payments received = Closing.
+export const statementSummary = (statement) => ({
+  openingBalance: statement.openingBalance,
+  thisWeek: statement.periodNet,
+  paymentsReceived: statement.closingBalance - statement.openingBalance - statement.periodNet,
+  closingBalance: statement.closingBalance,
+});
 
 const computeFromEntries = (entries) => {
   const totals = { bookings: 0, collectedFromPatients: 0, labEarned: 0, dueToLabzy: 0 };
@@ -135,18 +146,29 @@ export const renderStatementPdf = async ({ statement, lab, lines }) => {
     doc.x = 40;
     doc.moveDown(0.3);
   };
+  // Table: activity lines (payments are listed in the balance block). Its totals row is
+  // statement.totals, whose Due to Labzy (= periodNet) also covers the booking rows, whose
+  // per-booking cell is blank.
   row(cols.map((c) => c.label), true);
-  for (const l of lines) {
-    row([formatIstDate(l.date), l.bookingCode ?? (l.note || ''), rupees(l.patientPays), rupees(l.youEarn), rupees(l.dueToLabzy)]);
+  const activity = lines.filter((l) => l.kind !== 'PAYMENT');
+  for (const l of activity) {
+    const label = l.kind === 'BOOKING' ? l.bookingCode : [l.note, l.bookingCode].filter(Boolean).join(' - ');
+    row([formatIstDate(l.date), label, rupees(l.patientPays), rupees(l.youEarn), l.kind === 'BOOKING' ? '' : rupees(l.dueToLabzy)]);
   }
   doc.moveDown();
   const t = statement.totals || {};
   row(['Totals', `${t.bookings ?? 0} bookings`, rupees(t.collectedFromPatients ?? 0), rupees(t.labEarned ?? 0), rupees(t.dueToLabzy ?? 0)], true);
+
+  const sum = statementSummary(statement);
   doc.moveDown().font('Helvetica').fontSize(10)
-    .text(`Opening balance: ${rupees(statement.openingBalance)}`)
-    .text(`This week: ${rupees(statement.periodNet)}`)
-    .font('Helvetica-Bold')
-    .text(`Closing balance (due to Labzy): ${rupees(statement.closingBalance)}`)
+    .text(`Opening balance: ${rupees(sum.openingBalance)}`)
+    .text(`This week: ${rupees(sum.thisWeek)}`)
+    .text(`Payments received: ${rupees(sum.paymentsReceived)}`);
+  for (const p of lines.filter((l) => l.kind === 'PAYMENT')) {
+    doc.text(`    ${formatIstDate(p.date)}  ${p.note ?? ''}  ${rupees(p.dueToLabzy)}`);
+  }
+  doc.font('Helvetica-Bold')
+    .text(`Closing balance (due to Labzy): ${rupees(sum.closingBalance)}`)
     .font('Helvetica');
   if (statement.closingBalance > 0 && statement.paymentLink) {
     doc.moveDown().text(`Pay by UPI: ${statement.paymentLink}`);
@@ -232,6 +254,20 @@ const finalizeStatement = async ({ statement, log }) => {
   );
 };
 
+// Finishes a statement (attach + compute), then, only for the run that finished it, the PDF and
+// the owner notification. Returns the finished statement, or null if another run finished it.
+const finishStatement = async ({ statement, lab, log }) => {
+  const closed = await finalizeStatement({ statement, log });
+  if (!closed) return null;
+  const labId = idOf(statement.lab);
+  log.info(`statement ${closed.code} closed for lab ${labId}: closing balance ${closed.closingBalance}`);
+  const labDoc = lab?.owner ? lab : await Lab.findById(labId).select('name owner').lean();
+  const pdfUri = await generateStatementPdf({ statement: closed, lab: labDoc, log });
+  if (pdfUri) closed.pdfUri = pdfUri;
+  await notifyOwner({ statement: closed, lab: labDoc, log });
+  return closed;
+};
+
 export const closeWeekForLab = async ({ lab, periodStart, periodEnd, log = consoleLog }) => {
   const labId = idOf(lab);
   if (!(await LedgerEntry.exists({ lab: labId, createdAt: { $lt: periodEnd } }))) return null;
@@ -249,16 +285,24 @@ export const closeWeekForLab = async ({ lab, periodStart, periodEnd, log = conso
       throw err;
     }
   }
+  return finishStatement({ statement, lab, log });
+};
 
-  const closed = await finalizeStatement({ statement, log });
-  if (!closed) return null; // a concurrent run finished it first
-  log.info(`statement ${closed.code} closed for lab ${labId}: closing balance ${closed.closingBalance}`);
-
-  const labDoc = lab?.owner ? lab : await Lab.findById(labId).select('name owner').lean();
-  const pdfUri = await generateStatementPdf({ statement: closed, lab: labDoc, log });
-  if (pdfUri) closed.pdfUri = pdfUri;
-  await notifyOwner({ statement: closed, lab: labDoc, log });
-  return closed;
+// Finishes statements left mid-close (closedAt null) by a crash, for any week before `before`,
+// oldest first, so each opening balance builds on the earlier ones. Safe alongside a concurrent
+// run: only one finalize wins per statement.
+export const finishPendingStatements = async ({ before, log = consoleLog } = {}) => {
+  const pending = await Statement.find({ closedAt: null, ...(before ? { periodStart: { $lt: before } } : {}) })
+    .sort({ periodStart: 1, _id: 1 });
+  let finished = 0;
+  for (const statement of pending) {
+    try {
+      if (await finishStatement({ statement, log })) finished += 1;
+    } catch (err) {
+      log.error(`finishing pending statement ${statement._id} failed: ${err.message}`);
+    }
+  }
+  return finished;
 };
 
 // Labs that have ledger entries before `end` but no finished statement for the week.
@@ -275,12 +319,17 @@ const labsNeedingStatement = async ({ start, end }) => {
 // lab already has a statement for that week (the scheduler calls this hourly).
 export const runWeeklyStatements = async ({ now = new Date(), log = consoleLog } = {}) => {
   const week = lastEndedIstWeek(now);
-  if ((await labsNeedingStatement(week)).length === 0) return { closed: 0, recovered: 0, periodStart: week.start };
+  const hasPending = await Statement.exists({ closedAt: null, periodStart: { $lt: week.start } });
+  if (!hasPending && (await labsNeedingStatement(week)).length === 0) {
+    return { closed: 0, recovered: 0, periodStart: week.start };
+  }
 
+  // Older weeks left mid-close first (a pending statement for the last ended week itself is
+  // resumed by closeWeekForLab below), so the new week's opening balances are right.
+  let closed = await finishPendingStatements({ before: week.start, log });
   const recovered = await reconcileLedger({ log });
   const labIds = await labsNeedingStatement(week);
   const labs = await Lab.find({ _id: { $in: labIds } }).select('name owner').lean();
-  let closed = 0;
   for (const lab of labs) {
     try {
       if (await closeWeekForLab({ lab, periodStart: week.start, periodEnd: week.end, log })) closed += 1;
@@ -288,6 +337,6 @@ export const runWeeklyStatements = async ({ now = new Date(), log = consoleLog }
       log.error(`weekly statement for lab ${lab._id} failed: ${err.message}`);
     }
   }
-  log.info(`weekly statements: closed ${closed} for week starting ${week.start.toISOString()}, recovered ${recovered} ledger entries`);
+  log.info(`weekly statements: closed ${closed} (week starting ${week.start.toISOString()} and any pending), recovered ${recovered} ledger entries`);
   return { closed, recovered, periodStart: week.start };
 };

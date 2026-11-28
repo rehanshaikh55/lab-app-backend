@@ -12,36 +12,40 @@ const DAY      = 24 * HOUR;
 
 // Swap to BullMQ + Redis when you outgrow a single instance; the atomic
 // claim in runDueSubscriptions already makes a second instance safe.
-export const initScheduler = (app) => {
-  setInterval(
+export const initScheduler = (app, { bootDelayMs = 30_000 } = {}) => {
+  const timers = [];
+  timers.push(setInterval(
     () => runSubscriptionsJob({ now: new Date(), log: app.log })
       .catch((e) => app.log.error({ err: e }, 'subscriptionsJob failed')),
     HOUR,
-  );
-  setInterval(
+  ));
+  timers.push(setInterval(
     () => runSlotHoldSweep({ now: new Date(), log: app.log })
       .catch((e) => app.log.error({ err: e }, 'slotHoldSweep failed')),
     FIVE_MIN,
-  );
-  setInterval(
+  ));
+  timers.push(setInterval(
     () => runRetestReminders({ now: new Date(), log: app.log })
       .catch((e) => app.log.error({ err: e }, 'retestReminders failed')),
     HOUR,
-  );
-  setInterval(
+  ));
+  timers.push(setInterval(
     () => runAccountDeletion({ now: new Date(), log: app.log })
       .catch((e) => app.log.error({ err: e }, 'accountDeletion failed')),
     DAY,
-  );
-  setInterval(
+  ));
+  timers.push(setInterval(
     () => runLabResponseSlaSweep({ now: new Date(), log: app.log })
       .catch((e) => app.log.error({ err: e }, 'labResponseSlaSweep failed')),
     TEN_MIN,
-  );
-  setInterval(
-    () => runWeeklyStatementJob({ now: new Date(), log: app.log })
-      .catch((e) => app.log.error({ err: e }, 'weeklyStatementJob failed')),
-    HOUR,
-  );
-  app.log.info('Scheduler initialised (subscriptions hourly, hold-sweep every 5 min, retest reminders hourly, account deletion daily, lab-response SLA sweep every 10 min, weekly statements checked hourly)');
+  ));
+  const weeklyStatements = () => runWeeklyStatementJob({ now: new Date(), log: app.log })
+    .catch((e) => app.log.error({ err: e }, 'weeklyStatementJob failed'));
+  timers.push(setInterval(weeklyStatements, HOUR));
+  // Render restarts often (free tier): also run shortly after boot instead of waiting an hour.
+  const boot = setTimeout(weeklyStatements, bootDelayMs);
+  boot.unref?.();
+  timers.push(boot);
+  app.log.info('Scheduler initialised (subscriptions hourly, hold-sweep every 5 min, retest reminders hourly, account deletion daily, lab-response SLA sweep every 10 min, weekly statements ~30 s after boot and hourly)');
+  return timers;
 };

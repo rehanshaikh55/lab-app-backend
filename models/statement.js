@@ -38,6 +38,6 @@ const statementSchema = new mongoose.Schema({
 
 // One statement per lab per week: a second job run (restart, second instance) cannot duplicate it.
 statementSchema.index({ lab: 1, periodStart: 1 }, { unique: true });
-statementSchema.index({ periodStart: 1, closedAt: 1 });
+statementSchema.index({ closedAt: 1, periodStart: 1 }); // pending-close lookups and the hourly no-op check
 
 export default mongoose.model('Statement', statementSchema);
