@@ -98,13 +98,13 @@ test('assistants: includeInactive is owner-only, default unchanged', async () =>
 test('report url: signed, lab scoped, 503 on non-http result', async () => {
   const booking = await makeBooking(labA);
   const otherBooking = await makeBooking(labB);
-  const report = await Report.create({ booking: booking._id, file: { uri: 'reports/x/1.pdf' } });
+  const report = await Report.create({ booking: booking._id, file: { uri: `reports/${booking._id}/1.pdf` } });
   const orig = storage.getSignedUrl;
   try {
     storage.getSignedUrl = async (p) => `https://signed.example/${p}?sig=1`;
     const ok = await call('GET', `/api/partner/bookings/${booking._id}/reports/${report._id}/url`, recepToken);
     assert.equal(ok.statusCode, 200);
-    assert.deepEqual(ok.json(), { url: 'https://signed.example/reports/x/1.pdf?sig=1' });
+    assert.deepEqual(ok.json(), { url: `https://signed.example/reports/${booking._id}/1.pdf?sig=1` });
     // the report belongs to a lab A booking; asking through a lab B booking id is a 404
     const cross = await call('GET', `/api/partner/bookings/${otherBooking._id}/reports/${report._id}/url`, ownerToken, { labId: labB._id });
     assert.equal(cross.statusCode, 404);
@@ -113,6 +113,12 @@ test('report url: signed, lab scoped, 503 on non-http result', async () => {
     assert.equal(crossLab.json().type, ERR('BOOKING_NOT_FOUND'));
     const bad = await call('GET', `/api/partner/bookings/${booking._id}/reports/not-an-id/url`, recepToken);
     assert.equal(bad.statusCode, 404);
+    // A legacy report whose stored uri points outside this booking's folder is never signed.
+    for (const uri of ['statements/s.pdf', `reports/${otherBooking._id}/1.pdf`, `reports/${booking._id}/../x.pdf`]) {
+      const legacy = await Report.create({ booking: booking._id, file: { uri } });
+      const res = await call('GET', `/api/partner/bookings/${booking._id}/reports/${legacy._id}/url`, recepToken);
+      assert.equal(res.statusCode, 404, uri);
+    }
     storage.getSignedUrl = async (p) => p; // the helper's failure fallback
     const down = await call('GET', `/api/partner/bookings/${booking._id}/reports/${report._id}/url`, recepToken);
     assert.equal(down.statusCode, 503);

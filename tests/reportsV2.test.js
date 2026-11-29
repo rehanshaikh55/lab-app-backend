@@ -58,7 +58,7 @@ test('linking a report for one of two tests keeps booking PROCESSING; linking th
   const first = await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a.pdf', checksum: 'sumA', testId: testA._id.toString() },
+    payload: { uri: `reports/${booking._id}/a.pdf`, checksum: 'sumA', testId: testA._id.toString() },
   });
   assert.equal(first.statusCode, 201);
 
@@ -69,7 +69,7 @@ test('linking a report for one of two tests keeps booking PROCESSING; linking th
   const second = await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/b.pdf', checksum: 'sumB', testId: testB._id.toString() },
+    payload: { uri: `reports/${booking._id}/b.pdf`, checksum: 'sumB', testId: testB._id.toString() },
   });
   assert.equal(second.statusCode, 201);
 
@@ -84,12 +84,12 @@ test('re-linking a report for a test that already has one replaces (not duplicat
   await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a-v1.pdf', checksum: 'sumA1', testId: testA._id.toString() },
+    payload: { uri: `reports/${booking._id}/a-v1.pdf`, checksum: 'sumA1', testId: testA._id.toString() },
   });
   const relink = await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a-v2.pdf', checksum: 'sumA2', testId: testA._id.toString() },
+    payload: { uri: `reports/${booking._id}/a-v2.pdf`, checksum: 'sumA2', testId: testA._id.toString() },
   });
   assert.equal(relink.statusCode, 201);
 
@@ -104,14 +104,14 @@ test('PUT replace-report without a reason is rejected (400)', async () => {
   const link = await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a.pdf', checksum: 'sumA', testId: testA._id.toString() },
+    payload: { uri: `reports/${booking._id}/a.pdf`, checksum: 'sumA', testId: testA._id.toString() },
   });
   const reportId = link.json().report._id;
 
   const res = await app.inject({
     method: 'PUT', url: `/api/partner/bookings/${booking._id}/reports/${reportId}`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a-fixed.pdf', checksum: 'sumAfixed' },
+    payload: { uri: `reports/${booking._id}/a-fixed.pdf`, checksum: 'sumAfixed' },
   });
   assert.equal(res.statusCode, 400);
 });
@@ -121,14 +121,14 @@ test('PUT replace-report with a valid reason creates a fresh accessible report a
   const link = await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a.pdf', checksum: 'sumA', testId: testA._id.toString() },
+    payload: { uri: `reports/${booking._id}/a.pdf`, checksum: 'sumA', testId: testA._id.toString() },
   });
   const oldReportId = link.json().report._id;
 
   const res = await app.inject({
     method: 'PUT', url: `/api/partner/bookings/${booking._id}/reports/${oldReportId}`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a-fixed.pdf', checksum: 'sumAfixed', reason: 'Wrong patient name on report' },
+    payload: { uri: `reports/${booking._id}/a-fixed.pdf`, checksum: 'sumAfixed', reason: 'Wrong patient name on report' },
   });
   assert.equal(res.statusCode, 200);
   const freshReportId = res.json().report._id;
@@ -153,14 +153,14 @@ test('a lab owner who does not own the booking\'s lab cannot replace its report 
   const link = await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a.pdf', checksum: 'sumA', testId: testA._id.toString() },
+    payload: { uri: `reports/${booking._id}/a.pdf`, checksum: 'sumA', testId: testA._id.toString() },
   });
   const reportId = link.json().report._id;
 
   const res = await app.inject({
     method: 'PUT', url: `/api/partner/bookings/${booking._id}/reports/${reportId}`,
     headers: { authorization: `Bearer ${otherOwnerToken}` },
-    payload: { uri: 'reports/a-fixed.pdf', checksum: 'sumAfixed', reason: 'not my booking' },
+    payload: { uri: `reports/${booking._id}/a-fixed.pdf`, checksum: 'sumAfixed', reason: 'not my booking' },
   });
   assert.equal(res.statusCode, 404);
 });
@@ -192,12 +192,12 @@ test('GET /bookings/:id/report returns { reports: [...] }, excluding reports mar
   const linkA = await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a.pdf', checksum: 'sumA', testId: testA._id.toString() },
+    payload: { uri: `reports/${booking._id}/a.pdf`, checksum: 'sumA', testId: testA._id.toString() },
   });
   await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/b.pdf', checksum: 'sumB', testId: testB._id.toString() },
+    payload: { uri: `reports/${booking._id}/b.pdf`, checksum: 'sumB', testId: testB._id.toString() },
   });
 
   const before2 = await app.inject({
@@ -211,7 +211,7 @@ test('GET /bookings/:id/report returns { reports: [...] }, excluding reports mar
   await app.inject({
     method: 'PUT', url: `/api/partner/bookings/${booking._id}/reports/${oldReportId}`,
     headers: { authorization: `Bearer ${ownerToken}` },
-    payload: { uri: 'reports/a-fixed.pdf', checksum: 'sumAfixed', reason: 'correction' },
+    payload: { uri: `reports/${booking._id}/a-fixed.pdf`, checksum: 'sumAfixed', reason: 'correction' },
   });
 
   const after2 = await app.inject({
@@ -221,4 +221,30 @@ test('GET /bookings/:id/report returns { reports: [...] }, excluding reports mar
   assert.equal(after2.statusCode, 200);
   assert.equal(after2.json().reports.length, 2);
   assert.ok(after2.json().reports.every((r) => r.signedUrl));
+});
+
+test('linking or replacing a report refuses a uri outside reports/<this booking>/ (400)', async () => {
+  const booking = await makeProcessingBooking([testA]);
+  const other = await makeProcessingBooking([testA]);
+  const link = (uri) => app.inject({
+    method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
+    headers: { authorization: `Bearer ${ownerToken}` },
+    payload: { uri, checksum: 'x', testId: testA._id.toString() },
+  });
+  for (const uri of ['statements/2026/s.pdf', 'invoices/i.pdf', `reports/${other._id}/x.pdf`,
+    `reports/${booking._id}/../x`, `reports/${booking._id}\\x.pdf`, `reports/${booking._id}`, `reports/${booking._id}x/a.pdf`]) {
+    const res = await link(uri);
+    assert.equal(res.statusCode, 400, `${uri}: ${res.body}`);
+    assert.equal(res.json().type, 'https://labzy.in/errors/VALIDATION_ERROR');
+  }
+  assert.equal(await Report.countDocuments({}), 0);
+  const ok = await link(`reports/${booking._id}/a.pdf`);
+  assert.equal(ok.statusCode, 201, ok.body);
+  const replace = await app.inject({
+    method: 'PUT', url: `/api/partner/bookings/${booking._id}/reports/${ok.json().report._id}`,
+    headers: { authorization: `Bearer ${ownerToken}` },
+    payload: { uri: `reports/${other._id}/x.pdf`, checksum: 'y', reason: 'fix' },
+  });
+  assert.equal(replace.statusCode, 400, replace.body);
+  assert.equal(await Report.countDocuments({}), 1);
 });

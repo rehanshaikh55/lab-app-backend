@@ -8,7 +8,23 @@ import { notify } from './notificationService.js';
 import { assertTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
 
+// A report file must live in its own booking's folder (where /partner/reports/upload puts it).
+// Anything else — another booking's folder, statements/, invoices/, a path with `..` or a
+// backslash — would let a lab get any stored file signed through the report-url endpoint.
+export const isBookingReportUri = (uri, bookingId) => {
+  if (typeof uri !== 'string') return false;
+  const prefix = `reports/${bookingId}/`;
+  return uri.startsWith(prefix) && uri.length > prefix.length && !uri.includes('..') && !uri.includes('\\');
+};
+
+const assertBookingReportUri = (uri, bookingId) => {
+  if (!isBookingReportUri(uri, bookingId)) {
+    throw Errors.VALIDATION_ERROR(`uri must be a file uploaded for this booking (reports/${bookingId}/...)`);
+  }
+};
+
 export const linkReport = async ({ booking, uri, checksum, testId, parameters }) => {
+  assertBookingReportUri(uri, booking._id);
   const report = await Report.create({
     booking: booking._id,
     test: testId || booking.tests[0],
@@ -49,6 +65,7 @@ export const replaceReport = async ({ user, labId, oldReportId, uri, checksum, p
   if (!old.booking || old.booking.lab.toString() !== lab._id.toString()) {
     throw Errors.NOT_FOUND('Report');
   }
+  assertBookingReportUri(uri, old.booking._id);
 
   const fresh = await Report.create({
     booking: old.booking._id,

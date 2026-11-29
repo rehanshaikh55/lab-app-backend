@@ -15,7 +15,7 @@ import { toPartnerBooking } from './_shared/partnerBooking.js';
 import { getPartnerLab } from './partnerLabService.js';
 import * as ledgerService from './ledgerService.js';
 import { releaseSlot } from './slotCapacityService.js';
-import { linkReport as linkReportDoc } from './reportService.js';
+import { linkReport as linkReportDoc, isBookingReportUri } from './reportService.js';
 import { notifyBookingStatus } from './notificationService.js';
 
 const MAX_REPORT_SIZE = 10 * 1024 * 1024;
@@ -225,7 +225,8 @@ export const getReportUrl = async ({ user, labId, bookingId, reportId }) => {
   const { booking } = await findPartnerBooking({ user, labId, bookingId }, instance);
   if (!mongoose.isValidObjectId(reportId)) throw Errors.NOT_FOUND('Report', instance);
   const report = await Report.findOne({ _id: reportId, booking: booking._id });
-  if (!report) throw Errors.NOT_FOUND('Report', instance);
+  // Never sign a stored uri outside this booking's folder (legacy or tampered rows).
+  if (!report || !isBookingReportUri(report.file?.uri, booking._id)) throw Errors.NOT_FOUND('Report', instance);
   const url = await storage.getSignedUrl(report.file.uri);
   // The storage helper falls back to returning the raw path when signing fails; never hand that out.
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
