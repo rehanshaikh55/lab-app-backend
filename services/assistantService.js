@@ -4,10 +4,12 @@ import { Errors } from '../common/errors.js';
 import { assertTransition, buildTimeline, saveTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
 import { notifyBookingStatus } from './notificationService.js';
+import { assistantSafeBooking } from './_shared/pricing.js';
 
+// Assistant payloads carry only patientPays from the pricing snapshot.
 const withTimeline = (b) => {
   if (!b) return b;
-  const obj = typeof b.toObject === 'function' ? b.toObject({ virtuals: true }) : b;
+  const obj = assistantSafeBooking(b);
   return { ...obj, timeline: buildTimeline(obj.status) };
 };
 

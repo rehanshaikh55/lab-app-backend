@@ -46,7 +46,7 @@ const labSchema = new mongoose.Schema({
   amenities:    [{ type: String }],
   isActive:     { type: Boolean, default: true },
   isVerified:   { type: Boolean, default: false },
-  commissionRate:       { type: Number, default: null },
+  commissionRate:       { type: Number, default: null, min: 0, max: 1 }, // fraction; null = platform default
   upiId:                { type: String },
   upiName:              { type: String },
   onboardingStatus:     { type: String, enum: ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED'], default: 'DRAFT' },

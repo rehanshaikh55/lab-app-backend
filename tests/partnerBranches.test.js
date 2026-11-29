@@ -266,3 +266,20 @@ test('PUT /partner/assistants/:id cannot move an assistant to another lab or use
   assert.equal(renamed.json().assistant.name, 'Asha K');
   assert.equal(renamed.json().assistant.phone, '2');
 });
+
+test('request query/body can never override the auth context (user, labId, bookingId)', async () => {
+  const mine = await makeBooking(labA, testA, { status: 'PROCESSING' });
+  const theirs = await makeBooking(soloLab, testA, { status: 'PROCESSING' });
+  for (const q of [`labId=${soloLab._id}`, `user=${soloLab.owner}`]) {
+    const list = await call('GET', `/api/partner/bookings?${q}`, ownerToken, { labId: labA._id });
+    assert.equal(list.statusCode, 200, `${q}: ${list.body}`);
+    assert.deepEqual(list.json().bookings.map((b) => b._id), [String(mine._id)], q);
+    const rev = await call('GET', `/api/partner/analytics/revenue?${q}`, ownerToken, { labId: labA._id });
+    assert.equal(rev.statusCode, 200, `${q}: ${rev.body}`);
+  }
+  const link = await call('POST', `/api/partner/bookings/${mine._id}/report`, ownerToken, { labId: labA._id, payload: {
+    uri: `reports/${mine._id}/a.pdf`, checksum: 'x', bookingId: String(theirs._id), labId: String(soloLab._id), user: { _id: String(soloLab.owner) },
+  } });
+  assert.equal(link.statusCode, 201, link.body);
+  assert.equal(link.json().report.booking, String(mine._id));
+});

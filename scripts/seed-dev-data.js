@@ -8,6 +8,7 @@
 // Run while the backend's local Mongo is up (npm run start:local) or point
 // MONGO_URI at any other instance.
 import mongoose from 'mongoose';
+import { pathToFileURL } from 'node:url';
 import bcrypt from 'bcryptjs';
 import User from '../models/user.js';
 import Lab from '../models/lab.js';
@@ -29,7 +30,7 @@ const WEEK_HOURS = {
 };
 
 // [lng, lat] — spread across Ahmedabad neighbourhoods
-const LABS = [
+export const LABS = [
   {
     name: 'Suburban Diagnostics — Navrangpura',
     address: { line1: '2nd Floor, Shail Complex, CG Road', line2: 'Navrangpura', city: 'Ahmedabad', state: 'Gujarat', zipCode: '380009' },
@@ -172,6 +173,45 @@ const PACKAGE_DEFS = [
 
 const jitter = (price, i) => price + [0, 20, -20, 30, 10, -10][i % 6];
 
+export const seedLabDoc = (lab, i, ownerId) => ({
+    owner: ownerId,
+    name: lab.name,
+    address: { ...lab.address, country: 'India' },
+    location: { type: 'Point', coordinates: lab.coordinates },
+    phone: lab.phone,
+    email: lab.email,
+    certifications: lab.certifications,
+    openingHours: WEEK_HOURS,
+    slotMatrix: { duration: 30, intervalMinutes: 30, maxBookingsPerSlot: 4 },
+    rating: lab.rating,
+    totalRatings: 0, // corrected below once reviews are inserted
+    photos: [
+      { url: `https://picsum.photos/seed/labzy-${i}a/440/280`, caption: 'Reception' },
+      { url: `https://picsum.photos/seed/labzy-${i}b/440/280`, caption: 'Sample collection room' },
+      { url: `https://picsum.photos/seed/labzy-${i}c/440/280`, caption: 'Analyser wing' },
+    ],
+    description: lab.description,
+    amenities: lab.amenities,
+    isActive: true,
+    isVerified: true,
+    // Live and bookable straight away (public listings need APPROVED), with a demo UPI id so the
+    // owner-side earnings and payment screens have something to show.
+    onboardingStatus: 'APPROVED',
+    upiId: 'demolab@okicici',
+    upiName: lab.name,
+    policy: {
+      responseSlaMinutes: 120,
+      rescheduleCutoffHours: 4,
+      maxReschedulesPerBooking: 2,
+      cancellationCutoffHours: 4,
+      cancellationFee: 0,
+      noShowFee: 100,
+      noShowGraceMinutes: 30,
+      homeCollectionFee: lab.homeCollectionFee,
+      homeCollectionWaiverAbove: lab.waiverAbove,
+    },
+});
+
 const main = async () => {
   await mongoose.connect(MONGO_URI);
   console.log(`connected to ${MONGO_URI}`);
@@ -201,39 +241,7 @@ const main = async () => {
   })));
 
   // ── Labs ──────────────────────────────────────────────────────────────────
-  const labs = await Lab.insertMany(LABS.map((lab, i) => ({
-    owner: owners[i]._id,
-    name: lab.name,
-    address: { ...lab.address, country: 'India' },
-    location: { type: 'Point', coordinates: lab.coordinates },
-    phone: lab.phone,
-    email: lab.email,
-    certifications: lab.certifications,
-    openingHours: WEEK_HOURS,
-    slotMatrix: { duration: 30, intervalMinutes: 30, maxBookingsPerSlot: 4 },
-    rating: lab.rating,
-    totalRatings: 0, // corrected below once reviews are inserted
-    photos: [
-      { url: `https://picsum.photos/seed/labzy-${i}a/440/280`, caption: 'Reception' },
-      { url: `https://picsum.photos/seed/labzy-${i}b/440/280`, caption: 'Sample collection room' },
-      { url: `https://picsum.photos/seed/labzy-${i}c/440/280`, caption: 'Analyser wing' },
-    ],
-    description: lab.description,
-    amenities: lab.amenities,
-    isActive: true,
-    isVerified: true,
-    policy: {
-      responseSlaMinutes: 120,
-      rescheduleCutoffHours: 4,
-      maxReschedulesPerBooking: 2,
-      cancellationCutoffHours: 4,
-      cancellationFee: 0,
-      noShowFee: 100,
-      noShowGraceMinutes: 30,
-      homeCollectionFee: lab.homeCollectionFee,
-      homeCollectionWaiverAbove: lab.waiverAbove,
-    },
-  })));
+  const labs = await Lab.insertMany(LABS.map((lab, i) => seedLabDoc(lab, i, owners[i]._id)));
   console.log(`${labs.length} labs created`);
 
   // ── Tests ─────────────────────────────────────────────────────────────────
@@ -343,4 +351,7 @@ const main = async () => {
   console.log('done.');
 };
 
-main().catch(err => { console.error(err); process.exit(1); });
+// Only seed when run directly (`node scripts/seed-dev-data.js`), never on import.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(err => { console.error(err); process.exit(1); });
+}

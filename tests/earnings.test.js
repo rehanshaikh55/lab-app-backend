@@ -12,7 +12,7 @@ import PlatformSettings from '../models/platformSettings.js';
 import { computePricing } from '../services/_shared/pricing.js';
 
 // Imported after setupTestApp: config/env.js reads the JWT secrets at import time.
-let closeWeekForLab, storage, invalidatePlatformSettingsCache;
+let closeWeekForLab, storage, invalidatePlatformSettingsCache, recordPaymentReceived, waiveStatement, istWeekBounds;
 let app, owner, labA, labB, otherLab, labTest, customer, ownerToken, recepToken, otherToken;
 
 const ERR = (code) => `https://labzy.in/errors/${code}`;
@@ -54,6 +54,9 @@ before(async () => {
   ({ closeWeekForLab } = await import('../services/statementService.js'));
   ({ storage } = await import('../integrations/storage/storage.js'));
   ({ invalidatePlatformSettingsCache } = await import('../services/platformSettingsService.js'));
+  ({ recordPaymentReceived } = await import('../services/ledgerService.js'));
+  ({ waiveStatement } = await import('../services/adminFinanceService.js'));
+  ({ istWeekBounds } = await import('../services/_shared/dues.js'));
   await LedgerEntry.syncIndexes();
   await Statement.syncIndexes();
 });
@@ -270,5 +273,59 @@ test('query params can never override the auth context or reach another lab', as
       assert.equal(res.statusCode, 400, `${base}?${q}`);
       assert.ok(!res.body.includes('777'));
     }
+  }
+});
+
+test('kept-fee rows never mention commission: neutral stored note, labelled rows in ledger, statement and summary', async () => {
+  const b = await Booking.create({
+    user: customer._id, lab: labA._id, tests: [labTest._id], scheduledDate: new Date(), slot: { start: '07:00' },
+    collectionType: 'IN_LAB', patient: { name: 'Ravi Kumar', isSelf: true }, totalAmount: STANDARD.patientPays,
+    status: 'NO_SHOW', paymentMethod: 'PAY_AT_LAB', pricing: STANDARD, code: 'LBZ-KF1',
+  });
+  await recordPaymentReceived({ lab: labA, bookingId: b._id, amount: 200, method: 'CASH', actor: owner });
+  const entry = await LedgerEntry.findOne({ booking: b._id, type: 'KEPT_FEE_COMMISSION' }).lean();
+  assert.equal(entry.amount, 30);
+  assert.equal(entry.note, 'Cancellation fee kept (LBZ-KF1)');
+  // A legacy row written with the old wording must not leak either.
+  await LedgerEntry.create({ lab: labA._id, booking: (await makeBooking(labA))._id, type: 'KEPT_FEE_COMMISSION', amount: 15,
+    note: 'Commission on ₹100 fee kept (CANCELLED)' });
+  const { start, end } = istWeekBounds(new Date());
+  const s = await closeWeekForLab({ lab: labA, periodStart: start, periodEnd: end, log: { info() {}, warn() {}, error() {} } });
+  const ledger = await call('GET', '/api/partner/ledger?limit=50', ownerToken, { labId: labA._id });
+  const detail = await call('GET', `/api/partner/statements/${s._id}`, ownerToken, { labId: labA._id });
+  const summary = await call('GET', '/api/partner/earnings/summary', ownerToken, { labId: labA._id });
+  for (const res of [ledger, detail, summary]) {
+    assert.equal(res.statusCode, 200, res.body);
+    assert.ok(!/commission/i.test(res.body.replace(/KEPT_FEE_COMMISSION/g, '')), res.body);
+    assert.ok(!res.body.includes('₹100') && !res.body.includes('₹200'), res.body);
+  }
+  for (const row of [...ledger.json().entries, ...detail.json().entries]) {
+    assert.equal(row.label, 'Cancellation fee kept');
+    assert.equal(row.note, 'Cancellation fee kept');
+  }
+});
+
+test('summary thisWeek ignores entries already attached to a statement (e.g. a waiver of an older week)', async () => {
+  const s = await closedStatement();
+  await waiveStatement({ statementId: s._id, adminId: owner._id, note: 'goodwill' });
+  await LedgerEntry.create({ lab: labA._id, type: 'ADJUSTMENT', amount: 10, note: 'Manual fix' });
+  const body = (await call('GET', '/api/partner/earnings/summary', ownerToken, { labId: labA._id })).json();
+  assert.equal(body.thisWeek.dueToLabzy, 10, 'the -129 waiver credit belongs to the waived statement, not this week');
+  assert.equal(body.balance, 10);
+});
+
+test('pdf: a non-http signing result is a 503 PDF_UNAVAILABLE, never a raw storage path', async () => {
+  const s = await closedStatement();
+  const orig = { up: storage.uploadBuffer, sign: storage.getSignedUrl };
+  storage.uploadBuffer = async (buf, path) => path;
+  storage.getSignedUrl = async (path) => path; // the helper's failure fallback
+  try {
+    const res = await call('GET', `/api/partner/statements/${s._id}/pdf`, ownerToken, { labId: labA._id, accept: 'application/json' });
+    assert.equal(res.statusCode, 503, res.body);
+    assert.equal(res.json().type, ERR('PDF_UNAVAILABLE'));
+    assert.ok(!res.body.includes('statements/'));
+  } finally {
+    storage.uploadBuffer = orig.up;
+    storage.getSignedUrl = orig.sign;
   }
 });

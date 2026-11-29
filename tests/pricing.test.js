@@ -36,3 +36,16 @@ test('getPlatformSettings creates defaults once', async () => {
   assert.equal(String(a._id), String(b._id)); assert.equal(a.defaultCommissionRate, 0.15); assert.equal(a.convenienceFee, 29);
   assert.equal(a.duesGraceDays, 14); assert.equal(a.paymentMode, 'LAB_COLLECTS'); assert.equal(a.labzyUpiName, 'Labzy');
 });
+
+test('commissionRate is a fraction between 0 and 1 on labs and platform settings', async () => {
+  const Lab = (await import('../models/lab.js')).default;
+  const PlatformSettings = (await import('../models/platformSettings.js')).default;
+  const base = { owner: '64b000000000000000000001', name: 'L', location: { type: 'Point', coordinates: [77.5, 12.9] } };
+  for (const bad of [-0.01, 1.01, 15]) {
+    assert.ok(new Lab({ ...base, commissionRate: bad }).validateSync()?.errors?.commissionRate, `lab ${bad}`);
+    assert.ok(new PlatformSettings({ defaultCommissionRate: bad }).validateSync()?.errors?.defaultCommissionRate, `settings ${bad}`);
+  }
+  for (const ok of [0, 0.15, 1, null]) {
+    assert.equal(new Lab({ ...base, commissionRate: ok }).validateSync()?.errors?.commissionRate, undefined, `lab ${ok}`);
+  }
+});

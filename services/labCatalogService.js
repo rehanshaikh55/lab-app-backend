@@ -7,6 +7,7 @@ import { Errors } from '../common/errors.js';
 import { weekdayName } from './_shared/slotTime.js';
 import { expand } from './searchSynonymService.js';
 import { getPlatformSettings } from './platformSettingsService.js';
+import { escapeRegex } from './_shared/escapeRegex.js';
 
 // Labs visible to patients: active, approved by Labzy, and not paused for unpaid dues.
 export const PUBLIC_LAB_FILTER = { isActive: true, onboardingStatus: 'APPROVED', bookingsPausedForDues: { $ne: true } };
@@ -22,7 +23,7 @@ export const searchTests = async (q) => {
   const publicLabIds = await Lab.find(PUBLIC_LAB_FILTER).distinct('_id');
   filter.lab = { $in: publicLabIds };
   if (q.q) filter.$text = { $search: q.q };
-  else if (q.category) filter.category = { $regex: new RegExp(`^${q.category}$`, 'i') };
+  else if (q.category) filter.category = { $regex: new RegExp(`^${escapeRegex(String(q.category))}$`, 'i') };
   if (q.minPrice !== undefined || q.maxPrice !== undefined) {
     filter.price = {};
     if (q.minPrice !== undefined) filter.price.$gte = parseFloat(q.minPrice);
@@ -49,8 +50,8 @@ export const searchTests = async (q) => {
 export const listLabs = async (q) => {
   const filter = { ...PUBLIC_LAB_FILTER };
   if (q.isVerified !== undefined) filter.isVerified = q.isVerified === 'true' || q.isVerified === true;
-  if (q.city) filter['address.city'] = { $regex: new RegExp(q.city, 'i') };
-  if (q.search) filter.name = { $regex: new RegExp(q.search, 'i') };
+  if (q.city) filter['address.city'] = { $regex: new RegExp(escapeRegex(String(q.city)), 'i') };
+  if (q.search) filter.name = { $regex: new RegExp(escapeRegex(String(q.search)), 'i') };
   const allowedSort = ['name', 'rating', 'createdAt'];
   const sortField = allowedSort.includes(q.sortBy) ? q.sortBy : 'createdAt';
   const sortOrder = q.order === 'asc' ? 1 : -1;
@@ -59,7 +60,6 @@ export const listLabs = async (q) => {
   const skip = (page - 1) * lim;
   const [labs, total] = await Promise.all([
     Lab.find(filter)
-      .populate('owner', 'name email phone')
       .select(PUBLIC_LAB_SELECT)
       .sort({ [sortField]: sortOrder })
       .skip(skip)
@@ -89,7 +89,7 @@ export const nearbyLabs = async ({ lat, lng, radius = 5000, minRating, sortBy = 
   if (expanded) {
     pipeline.push({ $lookup: {
       from: 'tests', localField: '_id', foreignField: 'lab', as: 'matchingTests',
-      pipeline: [{ $match: { isActive: true, name: { $regex: new RegExp(expanded.join('|'), 'i') } } }],
+      pipeline: [{ $match: { isActive: true, name: { $regex: new RegExp(expanded.map((t) => escapeRegex(String(t))).join('|'), 'i') } } }],
     } });
     pipeline.push({ $match: { matchingTests: { $not: { $size: 0 } } } });
   }
@@ -117,7 +117,6 @@ export const getLab = async (id) => {
   if (!mongoose.isValidObjectId(id)) throw Errors.NOT_FOUND('Lab', `/labs/${id}`);
   const [lab, dist, settings] = await Promise.all([
     Lab.findOne({ _id: id, ...PUBLIC_LAB_FILTER })
-      .populate('owner', 'name email phone')
       .select(PUBLIC_LAB_SELECT),
     Review.aggregate([
       { $match: { lab: new mongoose.Types.ObjectId(id) } },

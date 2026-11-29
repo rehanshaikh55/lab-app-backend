@@ -119,6 +119,16 @@ test('Statement actions: confirm uses the owner-reported amount, waive passes a 
   assert.equal(s.calls[1][0], 'waiveStatement');
   assert.equal(s.calls[1][1].statementId, 'stmt1');
   assert.match(s.calls[1][1].note, /boss@labzy\.test/);
+  // Reject claim: offered only while a claim awaits confirmation.
+  assert.equal(a.rejectClaim.actionType, 'record');
+  assert.equal(a.rejectClaim.isAccessible({ record: { params: pending } }), true);
+  assert.equal(a.rejectClaim.isAccessible({ record: { params: { lab: LAB_ID } } }), false);
+  await a.rejectClaim.handler({}, {}, ctxFor(pending, 'stmt1'));
+  assert.equal(s.calls[2][0], 'rejectPaymentClaim');
+  assert.equal(s.calls[2][1].statementId, 'stmt1');
+  assert.equal(s.calls[2][1].adminId, 'admin1');
+  assert.ok(s.calls[2][1].reason);
+  assert.equal(optionsFor(Statement).actions.rejectClaim.actionType, 'record');
 });
 
 test('Booking action: cancel after collection is offered only on COLLECTED and calls the admin service', async () => {

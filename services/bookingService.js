@@ -12,15 +12,16 @@ import { notifyBookingStatus } from './notificationService.js';
 import { generateCode } from './bookingCodeService.js';
 import { evaluateCoupon } from './couponService.js';
 import { connect as connectMaskedCall } from './maskedCallService.js';
-import { priceBooking } from './_shared/pricing.js';
+import { priceBooking, patientSafeBooking } from './_shared/pricing.js';
 import { getPlatformSettings } from './platformSettingsService.js';
 import { PUBLIC_LAB_FILTER } from './labCatalogService.js';
 
 const HOLD_MS = 10 * 60 * 1000; // PRD §6.4 FR-5
 
+// Every patient-facing booking payload goes through here: pricing is cut to the patient's fields.
 const withTimeline = (b) => {
   if (!b) return b;
-  const obj = typeof b.toObject === 'function' ? b.toObject({ virtuals: true }) : b;
+  const obj = patientSafeBooking(b);
   return { ...obj, timeline: buildTimeline(obj.status) };
 };
 

@@ -64,14 +64,14 @@ test('createBooking snapshots pricing and totalAmount = patientPays', async () =
   const b = res.json().booking;
   assert.equal(b.pricing.labPrice, 1000);
   assert.equal(b.pricing.convenienceFee, 29);
-  assert.equal(b.pricing.commission, 150);
   assert.equal(b.pricing.patientPays, 1029);
+  assert.equal((await Booking.findById(b._id).lean()).pricing.commission, 150);
   assert.equal(b.totalAmount, 1029);
 });
 
 test('lab commission override wins over default', async () => {
   await Lab.updateOne({ _id: lab._id }, { commissionRate: 0.10 });
-  const b = (await book()).json().booking;
+  const b = await Booking.findById((await book()).json().booking._id).lean();
   assert.equal(b.pricing.commission, 100);
   assert.equal(b.pricing.commissionRate, 0.10);
 });
@@ -224,4 +224,33 @@ test('subscription job: after a paused-lab SKIP the next cycle books once the la
   const b = await Booking.findOne({ subscription: sub._id });
   assert.ok(b, 'expected a booking on the next cycle');
   assert.equal(b.totalAmount, 1029);
+});
+
+const PATIENT_PRICING_KEYS = ['collectionFee', 'convenienceFee', 'couponDiscount', 'labPrice', 'patientPays'];
+const patientSafe = (b, where) => {
+  assert.deepEqual(Object.keys(b.pricing).sort(), PATIENT_PRICING_KEYS, where);
+};
+
+test('patient booking responses carry only the patient-facing pricing fields', async () => {
+  const headers = { authorization: `Bearer ${token}` };
+  const created = await book();
+  assert.equal(created.statusCode, 201);
+  const id = created.json().booking._id;
+  patientSafe(created.json().booking, 'create');
+  assert.ok(!/"(commission|commissionRate|owedToLabzy|labEarns)"/.test(created.body), 'create body');
+  patientSafe((await app.inject({ method: 'GET', url: `/api/bookings/${id}`, headers })).json().booking, 'get');
+  const list = await app.inject({ method: 'GET', url: '/api/bookings', headers });
+  patientSafe(list.json().bookings[0], 'list');
+  assert.ok(!/"(commission|commissionRate|owedToLabzy|labEarns)"/.test(list.body), 'list body');
+  const notes = await app.inject({ method: 'POST', url: `/api/bookings/${id}/visit-notes`, headers, payload: { notes: 'gate 2' } });
+  patientSafe(notes.json().booking, 'visit-notes');
+  const cancel = await app.inject({ method: 'POST', url: `/api/bookings/${id}/cancel`, headers, payload: {} });
+  assert.equal(cancel.statusCode, 200, cancel.body);
+  patientSafe(cancel.json().booking, 'cancel');
+  // Legacy bookings without a snapshot stay without one.
+  const legacy = await Booking.create({ user: (await User.findOne({ email: 'c@x.com' }))._id, lab: lab._id, tests: [testDoc._id],
+    scheduledDate: new Date(futureThursday), slot: { start: '15:00' }, collectionType: 'IN_LAB',
+    patient: { name: 'Cust', isSelf: true }, totalAmount: 1000, status: 'PENDING' });
+  const lg = await app.inject({ method: 'GET', url: `/api/bookings/${legacy._id}`, headers });
+  assert.equal(lg.json().booking.pricing, undefined);
 });

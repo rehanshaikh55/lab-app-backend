@@ -154,3 +154,35 @@ test('savings is zero when package price is greater than or equal to sum of test
   assert.equal(returnedPkg.sumOfTests, 200);
   assert.equal(returnedPkg.savings, 0); // Math.max(0, 200 - 300) = 0
 });
+
+test('public lab list and detail never expose the owner account (email/phone)', async () => {
+  await User.updateOne({ _id: owner._id }, { phone: '9000000001' });
+  const list = await app.inject({ method: 'GET', url: '/api/labs', headers: { authorization: `Bearer ${token}` } });
+  const detail = await app.inject({ method: 'GET', url: `/api/labs/${lab._id}`, headers: { authorization: `Bearer ${token}` } });
+  for (const res of [list, detail]) {
+    assert.equal(res.statusCode, 200, res.body);
+    assert.ok(!res.body.includes('o@x.com'), 'owner email');
+    assert.ok(!res.body.includes('9000000001'), 'owner phone');
+  }
+  assert.equal(typeof list.json().labs[0].owner, 'string', 'owner is an id, not a populated user');
+});
+
+test('lab search and filters treat regex metacharacters as literal text', async () => {
+  await Lab.updateOne({ _id: lab._id }, { name: 'Lab (A+)', 'address.city': 'Pune [East]' });
+  await Test.create({ lab: lab._id, name: 'CBC (Complete)', price: 300, isActive: true, category: 'Blood (Basic)' });
+  const h = { authorization: `Bearer ${token}` };
+  const get = (url) => app.inject({ method: 'GET', url, headers: h });
+  const bySearch = await get(`/api/labs?search=${encodeURIComponent('(A+)')}`);
+  assert.equal(bySearch.statusCode, 200, bySearch.body);
+  assert.equal(bySearch.json().labs.length, 1);
+  const byCity = await get(`/api/labs?city=${encodeURIComponent('[East]')}`);
+  assert.equal(byCity.statusCode, 200, byCity.body);
+  assert.equal(byCity.json().labs.length, 1);
+  assert.equal((await get(`/api/labs?search=${encodeURIComponent('.*')}`)).json().labs.length, 0, '.* is literal');
+  const byCategory = await get(`/api/tests?category=${encodeURIComponent('Blood (Basic)')}`);
+  assert.equal(byCategory.statusCode, 200, byCategory.body);
+  assert.equal(byCategory.json().tests.length, 1);
+  const nearby = await get(`/api/labs/nearby?lat=12.9&lng=77.5&q=${encodeURIComponent('CBC (')}`);
+  assert.equal(nearby.statusCode, 200, nearby.body);
+  assert.equal(nearby.json().labs.length, 1);
+});

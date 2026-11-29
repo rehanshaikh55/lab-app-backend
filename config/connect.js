@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import LedgerEntry from "../models/ledgerEntry.js";
+import Statement from "../models/statement.js";
 
 // The ledger's unique {booking, type} index is what stops a lab being billed twice for one
 // booking. Mongoose's autoIndex fails silently, so build it explicitly and refuse to start
@@ -9,6 +10,12 @@ const ensureCriticalIndexes = async () => {
     await LedgerEntry.createIndexes();
   } catch (err) {
     throw new Error(`Failed to build LedgerEntry indexes; refusing to start: ${err.message}`, { cause: err });
+  }
+  // Statement's unique {lab, periodStart} index is what stops a week being billed twice.
+  try {
+    await Statement.createIndexes();
+  } catch (err) {
+    throw new Error(`Failed to build Statement indexes; refusing to start: ${err.message}`, { cause: err });
   }
 };
 

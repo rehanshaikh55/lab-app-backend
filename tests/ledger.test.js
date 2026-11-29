@@ -319,11 +319,18 @@ test('connectDB builds the ledger indexes and fails startup loudly if that fails
   const mongoose = (await import('mongoose')).default;
   const { connectDB } = await import('../config/connect.js');
   t.mock.method(mongoose, 'connect', async () => mongoose);
+  const Statement = (await import('../models/statement.js')).default;
   const createIndexes = t.mock.method(LedgerEntry, 'createIndexes', async () => { throw new Error('index build failed'); });
+  const statementIndexes = t.mock.method(Statement, 'createIndexes', async () => {});
   await assert.rejects(connectDB('mongodb://unused'), /LedgerEntry indexes/);
   createIndexes.mock.mockImplementation(async () => {});
+  // The Statement {lab, periodStart} unique index stops a week being billed twice: same rule.
+  statementIndexes.mock.mockImplementation(async () => { throw new Error('index build failed'); });
+  await assert.rejects(connectDB('mongodb://unused'), /Statement indexes/);
+  statementIndexes.mock.mockImplementation(async () => {});
   await connectDB('mongodb://unused');
-  assert.equal(createIndexes.mock.callCount(), 2, 'retried after the failed start and built on success');
+  assert.equal(createIndexes.mock.callCount(), 3, 'retried after each failed start and built on success');
+  assert.equal(statementIndexes.mock.callCount(), 2);
 });
 
 test('race: lab collects, then a customer cancel from a stale CONFIRMED copy → 409, ledger matches COLLECTED', async (t) => {
@@ -367,4 +374,23 @@ test('saveTransition is a compare-and-set on status', async () => {
   // The guard is per call: a later ordinary save on the winning copy is unaffected.
   a1.visitNotes = 'ok';
   await a1.save();
+});
+
+test('kept fee: commission only on NO_SHOW or a customer cancel; never on lab/system cancels or ONLINE bookings', async () => {
+  const cases = [
+    [{ status: 'CANCELLED', cancelBy: 'CUSTOMER' }, 30],
+    [{ status: 'NO_SHOW' }, 30],
+    [{ status: 'CANCELLED', cancelBy: 'LAB' }, null],
+    [{ status: 'CANCELLED', cancelBy: 'SYSTEM' }, null],
+    [{ status: 'NO_SHOW', paymentMethod: 'ONLINE' }, null],
+    [{ status: 'CANCELLED', cancelBy: 'CUSTOMER', paymentMethod: 'ONLINE' }, null],
+  ];
+  for (const [extra, expected] of cases) {
+    const b = await makeBooking(extra);
+    const res = await call('POST', `/api/partner/bookings/${b._id}/payment-received`, ownerToken, { payload: { amount: 200, method: 'CASH' } });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(res.json().booking.collectedPayment.amount, 200, JSON.stringify(extra));
+    const entries = await entriesFor(b);
+    assert.deepEqual(entries.map((e) => e.amount), expected == null ? [] : [expected], JSON.stringify(extra));
+  }
 });

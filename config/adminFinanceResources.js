@@ -85,10 +85,23 @@ export const buildStatementActions = (services = adminFinanceService) => ({
       ({ id, params, adminId }) => services.confirmDuesPayment({ labId: String(params.lab), statementId: id, adminId }),
       'Payment confirmed'),
   },
+  rejectClaim: {
+    actionType: 'record',
+    label: 'Reject payment claim',
+    icon: 'XCircle',
+    guard: 'Reject the owner\'s payment claim? The claim is cleared and the owner is asked to check the UTR.',
+    isAccessible: ({ record }) => record?.params?.['pendingPayment.amount'] != null,
+    handler: async (request, response, context) => runAction({ context, request, currentAdmin: context.currentAdmin },
+      ({ id, adminId, email }) => services.rejectPaymentClaim({
+        statementId: id, adminId, reason: `No matching payment found (checked by ${email || 'admin'})`,
+      }),
+      'Payment claim rejected'),
+  },
   waive: {
     actionType: 'record',
     icon: 'Slash',
     guard: 'Waive the dues on this statement? This writes the amount off with an ADJUSTMENT credit.',
+    // The service refuses (409 notice) a statement with a payment claim pending or part paid.
     isAccessible: ({ record }) => !!record?.params?.closedAt && ['OPEN', 'PART_PAID', 'OVERDUE'].includes(record.params.status),
     handler: async (request, response, context) => runAction({ context, request, currentAdmin: context.currentAdmin },
       ({ id, adminId, email }) => services.waiveStatement({ statementId: id, adminId, note: `Waived by ${email || 'admin'} in AdminJS` }),

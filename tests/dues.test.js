@@ -15,7 +15,7 @@ import { allocateDues, istWeekBounds } from '../services/_shared/dues.js';
 
 // These import config/env.js, which freezes env vars at first load: load them after setupTestApp().
 let invalidatePlatformSettingsCache, closeWeekForLab, markStatementPaid, recomputeLabDues, runDuesEnforcement, statementDisplayStatus, statementSummary;
-let confirmDuesPayment, waiveStatement, setDuesPauseOverride, applyLedgerForTransition, runDuesEnforcementJob;
+let confirmDuesPayment, waiveStatement, setDuesPauseOverride, applyLedgerForTransition, runDuesEnforcementJob, rejectPaymentClaim;
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-12-01T06:00:00.000Z');
@@ -99,7 +99,7 @@ before(async () => {
   app = await setupTestApp();
   ({ invalidatePlatformSettingsCache } = await import('../services/platformSettingsService.js'));
   ({ closeWeekForLab, markStatementPaid, recomputeLabDues, runDuesEnforcement, statementDisplayStatus, statementSummary } = await import('../services/statementService.js'));
-  ({ confirmDuesPayment, waiveStatement, setDuesPauseOverride } = await import('../services/adminFinanceService.js'));
+  ({ confirmDuesPayment, waiveStatement, setDuesPauseOverride, rejectPaymentClaim } = await import('../services/adminFinanceService.js'));
   ({ applyLedgerForTransition } = await import('../services/ledgerService.js'));
   ({ runDuesEnforcementJob } = await import('../scheduler/jobs/duesEnforcementJob.js'));
   await LedgerEntry.syncIndexes();
@@ -325,7 +325,6 @@ test('waive an older statement after newer ones closed: next statement opening/c
 
 test('waive: ADJUSTMENT write failure reverts the status change', async () => {
   const a = await closedStatement(W('11-02'), 300);
-  await Statement.updateOne({ _id: a._id }, { pendingPayment: { amount: 300, utr: 'UTR123456', at: new Date() } });
   const orig = LedgerEntry.create;
   LedgerEntry.create = async () => { throw new Error('ledger down'); };
   try {
@@ -334,17 +333,57 @@ test('waive: ADJUSTMENT write failure reverts the status change', async () => {
   const s = await Statement.findById(a._id);
   assert.equal(s.status, 'OPEN');
   assert.equal(s.waivedAmount, 0);
-  assert.equal(s.pendingPayment.utr, 'UTR123456');
   await waiveStatement({ statementId: a._id, adminId: admin._id, note: 'retry', now: NOW }); // can be waived afterwards
 });
 
-test('a WAIVED statement never displays PENDING_CONFIRMATION; waiving clears pendingPayment', async () => {
+test('a WAIVED statement never displays PENDING_CONFIRMATION', async () => {
   assert.equal(statementDisplayStatus({ status: 'WAIVED', pendingPayment: { amount: 5 } }), 'WAIVED');
   const a = await closedStatement(W('11-02'), 300);
-  await markStatementPaid({ lab, statementId: a._id, amount: 300, utr: 'UTR123456' });
   const w = await waiveStatement({ statementId: a._id, adminId: admin._id, note: 'goodwill', now: NOW });
   assert.equal(w.pendingPayment, null);
   assert.equal(statementDisplayStatus(w), 'WAIVED');
+});
+
+test('waive: 409 while a payment claim awaits confirmation, and 409 on a part-paid statement', async () => {
+  const a = await closedStatement(W('11-02'), 300);
+  await markStatementPaid({ lab, statementId: a._id, amount: 300, utr: 'UTR123456' });
+  await assert.rejects(waiveStatement({ statementId: a._id, adminId: admin._id, note: 'goodwill', now: NOW }),
+    (e) => e.statusCode === 409 && /Confirm or reject the payment claim first/.test(e.detail));
+  let s = await Statement.findById(a._id);
+  assert.equal(s.status, 'OPEN');
+  assert.equal(s.pendingPayment.utr, 'UTR123456');
+  assert.equal(await LedgerEntry.countDocuments({ type: 'ADJUSTMENT', amount: -300 }), 0);
+
+  const b = await closedStatement(W('11-09'), 200);
+  await Statement.updateOne({ _id: b._id }, { $set: { amountPaid: 50, status: 'PART_PAID' } });
+  await assert.rejects(waiveStatement({ statementId: b._id, adminId: admin._id, note: 'goodwill', now: NOW }),
+    (e) => e.statusCode === 409 && /Use an adjustment for a part-paid statement/.test(e.detail));
+  s = await Statement.findById(b._id);
+  assert.equal(s.status, 'PART_PAID');
+  assert.equal(s.waivedAmount, 0);
+});
+
+test('rejectPaymentClaim: clears the claim, notifies the owner, double reject 409; notify failure never fails it', async () => {
+  const a = await closedStatement(W('11-02'), 300);
+  await markStatementPaid({ lab, statementId: a._id, amount: 300, utr: 'UTR123456' });
+  await assert.rejects(rejectPaymentClaim({ statementId: a._id, adminId: admin._id, reason: ' ' }), (e) => e.statusCode === 400);
+  const s = await rejectPaymentClaim({ statementId: a._id, adminId: admin._id, reason: 'No such UTR in our bank statement' });
+  assert.equal(s.pendingPayment, null);
+  assert.notEqual(statementDisplayStatus(s), 'PENDING_CONFIRMATION');
+  assert.equal(await LedgerEntry.countDocuments({ type: 'DUES_PAYMENT' }), 0);
+  const note = await Notification.findOne({ user: owner._id, event: 'DUES_PAYMENT_REJECTED' }).lean();
+  assert.ok(note, 'owner notified');
+  assert.match(note.body, /No such UTR/);
+  await assert.rejects(rejectPaymentClaim({ statementId: a._id, adminId: admin._id, reason: 'again' }), (e) => e.statusCode === 409);
+  await assert.rejects(rejectPaymentClaim({ statementId: 'bad', adminId: admin._id, reason: 'x' }), (e) => e.statusCode === 404);
+
+  await markStatementPaid({ lab, statementId: a._id, amount: 300, utr: 'UTR999999' });
+  const orig = Notification.create;
+  Notification.create = async () => { throw new Error('notify down'); };
+  try {
+    const again = await rejectPaymentClaim({ statementId: a._id, adminId: admin._id, reason: 'still wrong' });
+    assert.equal(again.pendingPayment, null);
+  } finally { Notification.create = orig; }
 });
 
 test('stale recompute does not re-pause a lab that paid mid-run (retries with fresh inputs)', async () => {

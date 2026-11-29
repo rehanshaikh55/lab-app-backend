@@ -4,8 +4,8 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 export const createSubscription = asyncHandler(async (req, reply) =>
   reply.code(201).send({
     subscription: await subscriptionService.createSubscription({
-      userId: req.user._id,
       ...req.body,
+      userId: req.user._id,
     }),
   }));
 

@@ -188,3 +188,19 @@ test('POST /bookings/:id/calls/connect returns a stub callId/virtualNumber and n
   assert.ok(body.callId.startsWith('stub_'));
   assert.equal(body.virtualNumber, '+910000000000');
 });
+
+test('assistant responses carry only patientPays from the pricing snapshot', async () => {
+  const id = await createConfirmedBooking('14:00');
+  await reassign(id);
+  const dbBooking = await Booking.findById(id);
+  const h = { authorization: `Bearer ${assistantToken}` };
+  const responses = [
+    await app.inject({ method: 'POST', url: `/api/assistant/bookings/${id}/start-journey`, headers: h }),
+    await app.inject({ method: 'POST', url: `/api/assistant/bookings/${id}/arrived`, headers: h }),
+    await app.inject({ method: 'POST', url: `/api/assistant/bookings/${id}/verify-otp`, headers: h, payload: { otp: dbBooking.visitOtp } }),
+  ];
+  for (const res of responses) {
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(res.json().booking.pricing, { patientPays: dbBooking.pricing.patientPays });
+  }
+});

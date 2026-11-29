@@ -15,8 +15,9 @@ export const getDailyBookings = asyncHandler(async (req, reply) =>
 
 export const getPartnerBookings = asyncHandler(async (req, reply) =>
   reply.code(200).send(await partnerService.getPartnerBookings({
+    status: req.query.status, from: req.query.from, to: req.query.to, q: req.query.q,
+    page: req.query.page, limit: req.query.limit,
     ...partnerCtx(req),
-    ...req.query,
   })));
 
 export const getPartnerBooking = asyncHandler(async (req, reply) =>
@@ -89,9 +90,9 @@ export const uploadReport = asyncHandler(async (req, reply) =>
 export const linkReport = asyncHandler(async (req, reply) =>
   reply.code(201).send({
     report: await partnerService.linkReport({
+      uri: req.body.uri, checksum: req.body.checksum, testId: req.body.testId, parameters: req.body.parameters,
       ...partnerCtx(req),
       bookingId: req.params.id,
-      ...req.body,
     }),
   }));
 
@@ -144,8 +145,8 @@ export const getAnalyticsOverview = asyncHandler(async (req, reply) =>
 
 export const getRevenueAnalytics = asyncHandler(async (req, reply) =>
   reply.code(200).send(await partnerService.getRevenueAnalytics({
+    from: req.query.from, to: req.query.to,
     ...partnerCtx(req),
-    ...req.query,
   })));
 
 export const getSlotsAnalytics = asyncHandler(async (req, reply) =>

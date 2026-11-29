@@ -36,8 +36,8 @@ export const deleteAddress = asyncHandler(async (req, reply) =>
 
 export const updateLocation = asyncHandler(async (req, reply) =>
   reply.code(200).send(await profileService.updateLocation({
-    userId: req.user._id,
     ...req.body,
+    userId: req.user._id,
   })));
 
 // Dependents
@@ -82,12 +82,12 @@ export const listRecentSearches = asyncHandler(async (req, reply) =>
 
 export const recordSearch = asyncHandler(async (req, reply) =>
   reply.code(201).send({
-    search: await discoveryService.recordSearch({ userId: req.user._id, ...req.body }),
+    search: await discoveryService.recordSearch({ ...req.body, userId: req.user._id }),
   }));
 
 export const watchLabsNearby = asyncHandler(async (req, reply) =>
   reply.code(201).send({
-    watch: await discoveryService.watchLabsNearby({ userId: req.user._id, ...req.body }),
+    watch: await discoveryService.watchLabsNearby({ ...req.body, userId: req.user._id }),
   }));
 
 // Reports tab feed

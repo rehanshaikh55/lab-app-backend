@@ -118,23 +118,56 @@ export const confirmDuesPayment = async ({ labId, statementId, amount, adminId, 
   return Statement.findById(claimed._id);
 };
 
+// Admin found no matching money for the owner's "I paid" claim. The claim is cleared with a
+// compare-and-set (a double click or a concurrent confirm wins only once), then the owner is told
+// why; a notification failure never undoes the rejection.
+export const rejectPaymentClaim = async ({ statementId, adminId, reason, now = new Date() }) => {
+  const notFound = () => Errors.NOT_FOUND('Statement');
+  const trimmed = typeof reason === 'string' ? reason.trim() : '';
+  if (!trimmed) throw Errors.VALIDATION_ERROR('A reason for rejecting the payment claim is required');
+  const claimed = await Statement.findOneAndUpdate(
+    { _id: validId(statementId, notFound), pendingPayment: { $ne: null } },
+    { $set: { pendingPayment: null } },
+  );
+  if (!claimed) {
+    if (!(await Statement.exists({ _id: statementId }))) throw notFound();
+    throw Errors.CONFLICT('There is no payment awaiting confirmation on this statement');
+  }
+  console.log(`[adminFinance] payment claim on statement ${claimed.code} (UTR ${claimed.pendingPayment.utr ?? 'n/a'}) rejected by ${adminId}`);
+  const lab = await Lab.findById(claimed.lab).select('owner name').lean();
+  if (lab) {
+    await tellOwner(lab, {
+      event: 'DUES_PAYMENT_REJECTED',
+      title: 'Payment not confirmed',
+      body: `We could not confirm your payment of Rs ${claimed.pendingPayment.amount} for statement ${claimed.code}: ${trimmed}. Please check the UTR and mark it paid again.`,
+    });
+  }
+  await recomputeLabDues(claimed.lab, now);
+  return Statement.findById(claimed._id);
+};
+
 // Writes off a closed statement's dues. The ADJUSTMENT (-periodNet) is created already attached to
 // the waived statement, so it is not counted again as a credit in a later week, and later
 // statements pick it up through their openingBalance. The waived statement's own closingBalance is
 // left as closed; `waivedAmount` records the write-off (shown on its own line, not as a payment).
-// Any payment claim awaiting confirmation is dropped. If the ledger write fails, the status change
-// is reverted.
+// A statement with a payment claim awaiting confirmation, or one already part paid, cannot be
+// waived (409): the claim must be confirmed or rejected first, and a part-paid statement is
+// corrected with an ADJUSTMENT. If the ledger write fails, the status change is reverted.
 export const waiveStatement = async ({ statementId, adminId, note, now = new Date() }) => {
   const notFound = () => Errors.NOT_FOUND('Statement');
   const trimmed = typeof note === 'string' ? note.trim() : '';
   if (!trimmed) throw Errors.VALIDATION_ERROR('A note explaining the waiver is required');
   const original = await Statement.findOneAndUpdate(
-    { _id: validId(statementId, notFound), closedAt: { $ne: null }, periodNet: { $gt: 0 }, status: { $in: ['OPEN', 'PART_PAID', 'OVERDUE'] } },
+    { _id: validId(statementId, notFound), closedAt: { $ne: null }, periodNet: { $gt: 0 }, status: { $in: ['OPEN', 'PART_PAID', 'OVERDUE'] },
+      pendingPayment: null, amountPaid: { $not: { $gt: 0 } } },
     [{ $set: { status: 'WAIVED', pendingPayment: null, waivedAmount: '$periodNet', paymentLink: null } }],
     { new: false },
   );
   if (!original) {
-    if (!(await Statement.exists({ _id: statementId }))) throw notFound();
+    const current = await Statement.findById(statementId).select('pendingPayment amountPaid').lean();
+    if (!current) throw notFound();
+    if (current.pendingPayment) throw Errors.CONFLICT('Confirm or reject the payment claim first');
+    if (current.amountPaid > 0) throw Errors.CONFLICT('Use an adjustment for a part-paid statement');
     throw Errors.CONFLICT('Only a closed statement with dues outstanding can be waived');
   }
   try {

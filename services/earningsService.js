@@ -19,6 +19,7 @@ const UNPAID_STATUSES = ['OPEN', 'PART_PAID', 'OVERDUE'];
 const BOOKING_POPULATE = { path: 'booking', select: 'code pricing.patientPays pricing.labEarns' };
 
 const hasSnapshot = (b) => b?.pricing?.patientPays != null;
+const KEPT_FEE_LABEL = 'Cancellation fee kept';
 
 // Owner-safe ledger row (a reversal shows negative amounts).
 export const toLedgerRow = (entry) => {
@@ -31,8 +32,12 @@ export const toLedgerRow = (entry) => {
     const sign = entry.type === 'BOOKING_REVERSAL' ? -1 : 1;
     return { ...row, patientPays: sign * b.pricing.patientPays, labEarns: sign * b.pricing.labEarns };
   }
-  const label = entry.type === 'KEPT_FEE_COMMISSION' ? 'Cancellation fee kept' : undefined;
-  return { ...row, ...(label ? { label } : {}), amount: entry.amount, dueToLabzy: entry.amount };
+  // A kept-fee row is always shown with its fixed label, never its stored note (older rows said
+  // "Commission on ₹X fee kept").
+  if (entry.type === 'KEPT_FEE_COMMISSION') {
+    return { ...row, label: KEPT_FEE_LABEL, note: KEPT_FEE_LABEL, amount: entry.amount, dueToLabzy: entry.amount };
+  }
+  return { ...row, amount: entry.amount, dueToLabzy: entry.amount };
 };
 
 export const toStatementView = (s) => ({
@@ -63,10 +68,12 @@ export const toStatementView = (s) => ({
 const paging = ({ page = 1, limit = 20 }) => ({ page, limit, skip: (page - 1) * limit });
 
 // ---- Summary ---------------------------------------------------------------------------------
+// Only entries not yet on a statement: an entry created this week but attached to an older
+// statement (a waiver's ADJUSTMENT) belongs to that statement, not to this week.
 const thisWeekFor = async (labId, now) => {
   const { start, end } = istWeekBounds(now);
   const entries = await LedgerEntry
-    .find({ lab: labId, createdAt: { $gte: start, $lt: end }, type: { $ne: 'DUES_PAYMENT' } })
+    .find({ lab: labId, statement: null, createdAt: { $gte: start, $lt: end }, type: { $ne: 'DUES_PAYMENT' } })
     .populate(BOOKING_POPULATE)
     .lean();
   const week = { periodStart: start, bookings: 0, collectFromPatients: 0, labEarned: 0, dueToLabzy: 0 };
@@ -181,6 +188,10 @@ export const getStatementDetail = async ({ user, labId, id }) => {
 export const getStatementPdfUrl = async ({ user, labId, id }) => {
   const { lab, statement } = await findOwnStatement({ user, labId, id, instance: `/partner/statements/${id}/pdf` });
   const path = statement.pdfUri || await generateStatementPdf({ statement, lab });
-  if (!path) throw new DomainError('PDF_UNAVAILABLE', 503, 'The statement PDF could not be prepared, please try again shortly');
-  return storage.getSignedUrl(path);
+  const unavailable = () => new DomainError('PDF_UNAVAILABLE', 503, 'The statement PDF could not be prepared, please try again shortly');
+  if (!path) throw unavailable();
+  const url = await storage.getSignedUrl(path);
+  // The storage helper falls back to returning the raw path when signing fails; never hand that out.
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) throw unavailable();
+  return url;
 };

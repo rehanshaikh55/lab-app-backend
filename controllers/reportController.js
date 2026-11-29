@@ -17,9 +17,9 @@ export const setRetestReminder = asyncHandler(async (request, reply) =>
 export const replaceReport = asyncHandler(async (request, reply) =>
   reply.code(200).send({
     report: await reportService.replaceReport({
+      uri: request.body.uri, checksum: request.body.checksum, parameters: request.body.parameters, reason: request.body.reason,
       user: request.user,
       labId: request.headers['x-lab-id'],
       oldReportId: request.params.reportId,
-      ...request.body,
     }),
   }));

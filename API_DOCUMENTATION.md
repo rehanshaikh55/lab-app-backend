@@ -721,8 +721,10 @@ PENDING ──► CONFIRMED ──► COLLECTED ──► COMPLETED
 ```
 
 - Pending bookings expire after 15 minutes (slot hold released).
-- CUSTOMER can cancel from PENDING or CONFIRMED.
-- LAB_OWNER can accept (PENDING → CONFIRMED) or reject (PENDING/CONFIRMED → CANCELLED).
+- CUSTOMER can cancel, and the lab can reject, only **before the sample is collected** (pre-collection statuses: PENDING, CONFIRMED, ASSISTANT_ASSIGNED, ON_THE_WAY; ARRIVED has no cancel transition). From COLLECTED onwards both are `409 INVALID_BOOKING_TRANSITION`.
+- LAB_OWNER can accept (PENDING → CONFIRMED) or reject (pre-collection → CANCELLED).
+- COLLECTED → CANCELLED is a Labzy-admin action only (AdminJS **Cancel after collection**, see 12.23); it reverses the booking's dues.
+- Patient booking payloads carry `pricing` with only `labPrice`, `collectionFee`, `convenienceFee`, `couponDiscount`, `patientPays` (assistant payloads: only `patientPays`). Legacy bookings have no `pricing`.
 
 ---
 
@@ -886,8 +888,8 @@ POST /api/bookings/:id/cancel
 }
 ```
 
-**Allowed from:** PENDING, CONFIRMED  
-**Error:** `INVALID_BOOKING_TRANSITION` (409) if status is COLLECTED, COMPLETED, or already CANCELLED
+**Allowed from:** pre-collection statuses only (PENDING, CONFIRMED, ASSISTANT_ASSIGNED, ON_THE_WAY)  
+**Error:** `INVALID_BOOKING_TRANSITION` (409) once the sample is collected (COLLECTED, PROCESSING, COMPLETED) or if already CANCELLED
 
 ---
 
@@ -1188,7 +1190,7 @@ POST /api/partner/bookings/:id/reject
 
 **Response 200:** `{ "booking": { /* status: CANCELLED */ } }`
 
-**Transition:** PENDING or CONFIRMED → CANCELLED
+**Transition:** pre-collection (PENDING, CONFIRMED, ASSISTANT_ASSIGNED, ON_THE_WAY) → CANCELLED. After collection: `409 INVALID_BOOKING_TRANSITION` (only a Labzy admin can cancel a collected booking).
 
 ---
 
@@ -1247,7 +1249,7 @@ POST /api/partner/bookings/:id/report
 **Request body:**
 ```json
 {
-  "uri": "string (required — the Firebase Storage path from 12.6)",
+  "uri": "string (required — the storage path from 12.6; must be under reports/<this booking id>/, no '..' or '\\', else 400 VALIDATION_ERROR)",
   "checksum": "string (required — SHA256 hex from 12.6)",
   "testId": "string (optional — defaults to first test in booking)"
 }
@@ -1536,18 +1538,20 @@ Labzy's model is `LAB_COLLECTS`: the lab collects the full amount from the patie
 | Endpoint | Description |
 |---|---|
 | `GET /api/partner/earnings/summary?all=false` | `{ thisWeek{periodStart,bookings,collectFromPatients,labEarned,dueToLabzy}, balance, oldestUnpaidDueDate, oldestUnpaidStatementId, bookingsPausedForDues, labzyUpi{upiId,name} }`. With `all=true`: `{ branches[], totals }` across all of the owner's branches |
-| `GET /api/partner/ledger?from&to&page&limit` | `{ entries, total, page, limit }`. `from`/`to` are IST calendar days (`to` includes the whole day). Booking rows carry `patientPays` and `labEarns`; other rows carry `amount` and `dueToLabzy` |
+| `GET /api/partner/ledger?from&to&page&limit` | `{ entries, total, page, limit }`. `from`/`to` are IST calendar days (`to` includes the whole day). Booking rows carry `patientPays` and `labEarns`; other rows carry `amount` and `dueToLabzy`. Kept-fee rows (`KEPT_FEE_COMMISSION`) always show `label`/`note` "Cancellation fee kept" |
 | `GET /api/partner/statements?page&limit` | `{ statements, total, ... }` |
 | `GET /api/partner/statements/:id` | `{ statement, entries }` (statement totals include `dueToLabzy`) |
-| `GET /api/partner/statements/:id/pdf` | `Accept: application/json` gives `{ url }` (short-lived signed URL); otherwise a `302` to it. Regenerated if missing; `503 PDF_UNAVAILABLE` if it can't be prepared |
-| `POST /api/partner/statements/:id/mark-paid` | Body `{ amount, utr }` (whole rupees, UTR 6-30 letters/digits). Records the owner's claim; Labzy confirms it in AdminJS. A second claim while one is pending is `409 PAYMENT_ALREADY_PENDING` |
+| `GET /api/partner/statements/:id/pdf` | `Accept: application/json` gives `{ url }` (short-lived signed URL); otherwise a `302` to it. Regenerated if missing; `503 PDF_UNAVAILABLE` if it can't be prepared or signed |
+| `POST /api/partner/statements/:id/mark-paid` | Body `{ amount, utr }` (whole rupees, UTR 6-30 letters/digits). Records the owner's claim; Labzy confirms or rejects it in AdminJS (a rejection clears the claim and notifies the owner, event `DUES_PAYMENT_REJECTED`). A second claim while one is pending is `409 PAYMENT_ALREADY_PENDING` |
+
+`thisWeek` counts only entries not yet attached to a statement. A fee the lab keeps (`POST /api/partner/bookings/:id/payment-received` on a no-show or a patient-cancelled booking) adds Labzy's commission on that fee; a lab rejection, a system cancel or an `ONLINE` booking records the payment but adds nothing.
 
 ### 12.21 Report signed URL
 
 ```
 GET /api/partner/bookings/:id/reports/:reportId/url
 ```
-Roles: LAB_OWNER, LAB_RECEPTIONIST. The booking must belong to the acting lab and the report to that booking (otherwise `404`). **Response 200:** `{ "url": "https://..." }`, a short-lived signed link to the report PDF. If storage can't produce a signed link: `503 REPORT_UNAVAILABLE`.
+Roles: LAB_OWNER, LAB_RECEPTIONIST. The booking must belong to the acting lab and the report to that booking (otherwise `404`). **Response 200:** `{ "url": "https://..." }`, a short-lived signed link to the report PDF. If storage can't produce a signed link: `503 REPORT_UNAVAILABLE`. A stored report whose path is not under `reports/<booking id>/` is never signed (`404`).
 
 ### 12.22 Bookings payload additions
 
@@ -1557,11 +1561,20 @@ Roles: LAB_OWNER, LAB_RECEPTIONIST. The booking must belong to the acting lab an
 
 Not part of the public API; used by Labzy admins.
 - **Lab**: list shows `onboardingStatus` and `bookingsPausedForDues`; `commissionRate` is editable; record actions **Approve**, **Reject** (uses the "KYC review note" saved on the lab first) and **Override pause (7 days)**.
-- **Statement**: filter by status; record actions **Confirm payment** (confirms the amount the owner reported in `pendingPayment`) and **Waive**.
+- **Statement**: filter by status; record actions **Confirm payment** (confirms the amount the owner reported in `pendingPayment`), **Reject payment claim** (clears `pendingPayment`, tells the owner to check the UTR; service `rejectPaymentClaim`) and **Waive** (refused with `409` while a payment claim is pending — confirm or reject it first — or when the statement is part paid — use an ADJUSTMENT instead).
+- **Booking**: record action **Cancel after collection** (only on `COLLECTED`; reason from the booking's `cancelReason`, else generated). This is the only way to cancel a collected booking; it writes the `BOOKING_REVERSAL`. The service `cancelCollectedBooking({ bookingId, adminId, reason, keptFee? })` also records a fee the lab kept, exactly like payment-received (commission on the fee only).
 - **LedgerEntry**: list/show only; **New** can only create an `ADJUSTMENT` (amount: + owes Labzy, - credit).
 - **LabChangeLog**: read-only audit of edits to approved labs.
 - **PlatformSettings**: edit commission rate, convenience fee, grace days and Labzy's UPI id; changes apply immediately.
 - **DuesOverview**: lab, balance, oldest unpaid due date, paused.
+
+### 12.24 Deploy order (lab onboarding backfill)
+
+Public listings and booking now require `onboardingStatus: 'APPROVED'`. Existing production labs have no status until backfilled, so **before merging/deploying this branch**, against production:
+
+1. `node scripts/backfillLabOnboarding.js --dry-run` — check what it would change.
+2. `node scripts/backfillLabOnboarding.js` — apply it.
+3. Deploy, then run `node scripts/backfillLabOnboarding.js` once more to catch labs created in between.
 
 ---
 
@@ -1614,7 +1627,8 @@ A user can hold multiple roles simultaneously (e.g., a user could be both CUSTOM
 
 ### Booking Statuses
 `PENDING` → `CONFIRMED` → `COLLECTED` → `COMPLETED`  
-`PENDING` or `CONFIRMED` → `CANCELLED`
+Pre-collection (`PENDING`, `CONFIRMED`, `ASSISTANT_ASSIGNED`, `ON_THE_WAY`) → `CANCELLED`; `COLLECTED` → `CANCELLED` by Labzy admin only
+
 
 ### Subscription Frequencies
 | Value | Next booking calculated as |

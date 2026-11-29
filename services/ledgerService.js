@@ -37,11 +37,18 @@ export const applyLedgerForTransition = async ({ booking, fromStatus, toStatus, 
   }
 };
 
-const KEPT_FEE_STATUSES = ['CANCELLED', 'NO_SHOW'];
+// A fee the lab keeps is commissionable only when the patient caused the loss: a no-show, or a
+// cancellation by the patient (or one an admin cancelled after collection and recorded a kept fee
+// for). A lab rejection or a system cancel earns Labzy nothing (spec §3), and an ONLINE booking's
+// money never passes through the lab.
+const keptFeeIsCommissionable = (booking) => booking.paymentMethod !== 'ONLINE' && (
+  booking.status === 'NO_SHOW'
+  || (booking.status === 'CANCELLED' && ['CUSTOMER', 'ADMIN'].includes(booking.cancelBy)));
 
 // Records what the lab says it received from the patient. Re-recording overwrites
-// collectedPayment. On a cancelled / no-show booking the money is a fee the lab kept, so Labzy
-// takes commission on that fee only (no convenience fee) — written once per booking.
+// collectedPayment. On a no-show / patient-cancelled booking the money is a fee the lab kept, so
+// Labzy takes commission on that fee only (no convenience fee) — written once per booking. The
+// note is owner-visible, so it never names commission or the fee's rupee base.
 export const recordPaymentReceived = async ({ lab, bookingId, amount, method, actor }) => {
   const booking = await Booking.findOne({ _id: bookingId, lab: lab._id });
   if (!booking) throw Errors.BOOKING_NOT_FOUND(`/partner/bookings/${bookingId}/payment-received`);
@@ -49,13 +56,13 @@ export const recordPaymentReceived = async ({ lab, bookingId, amount, method, ac
   booking.collectedPayment = { amount, method, confirmedBy: actor?._id, at: new Date() };
   await booking.save();
 
-  if (KEPT_FEE_STATUSES.includes(booking.status) && hasPricing(booking)) {
+  if (keptFeeIsCommissionable(booking) && hasPricing(booking)) {
     await createOnce({
       lab: lab._id,
       booking: booking._id,
       type: 'KEPT_FEE_COMMISSION',
       amount: Math.round(amount * booking.pricing.commissionRate),
-      note: `Commission on ₹${amount} fee kept (${booking.status})`,
+      note: booking.code ? `Cancellation fee kept (${booking.code})` : 'Cancellation fee kept',
       createdBy: actor?._id,
     });
   }
