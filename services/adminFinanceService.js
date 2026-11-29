@@ -2,9 +2,13 @@ import mongoose from 'mongoose';
 import Lab from '../models/lab.js';
 import Statement from '../models/statement.js';
 import LedgerEntry from '../models/ledgerEntry.js';
+import Booking from '../models/booking.js';
+import { recordPaymentReceived } from './ledgerService.js';
+import { saveTransition } from './_shared/transitions.js';
+import { recordEvent } from './_shared/events.js';
 import { recomputeLabDues } from './statementService.js';
 import { Errors } from '../common/errors.js';
-import { notify, emailUser } from './notificationService.js';
+import { notify, emailUser, notifyBookingStatus } from './notificationService.js';
 
 // Labzy-admin actions on labs and their money. Callers are admin-only surfaces (AdminJS / admin
 // routes); these functions do no authorization of their own.
@@ -159,4 +163,34 @@ export const setDuesPauseOverride = async ({ labId, until, adminId, now = new Da
   console.log(`[adminFinance] dues pause override for lab ${labId} set to ${date?.toISOString() ?? 'none'} by ${adminId}`);
   await recomputeLabDues(labId, now);
   return Lab.findById(labId);
+};
+
+// ---- Bookings ------------------------------------------------------------------------------------
+
+// Cancels a booking after its sample was collected. Partners and patients can only cancel before
+// collection; this admin-only path is the one way to COLLECTED → CANCELLED, which writes the
+// BOOKING_REVERSAL (via recordEvent). The save is a compare-and-set on COLLECTED. If the lab kept
+// a fee (`keptFee`, whole rupees), it is recorded exactly as a lab's payment-received on a
+// cancelled booking: collectedPayment is set and Labzy takes commission on that fee only.
+export const cancelCollectedBooking = async ({ bookingId, adminId, reason, keptFee, keptFeeMethod }) => {
+  const trimmed = typeof reason === 'string' ? reason.trim() : '';
+  if (!trimmed) throw Errors.VALIDATION_ERROR('A reason for the cancellation is required');
+  if (keptFee != null && (!Number.isInteger(keptFee) || keptFee <= 0)) {
+    throw Errors.VALIDATION_ERROR('keptFee must be a whole number of rupees greater than 0');
+  }
+  const booking = await Booking.findById(validId(bookingId, () => Errors.BOOKING_NOT_FOUND()));
+  if (!booking) throw Errors.BOOKING_NOT_FOUND();
+  if (booking.status !== 'COLLECTED') {
+    throw Errors.INVALID_BOOKING_TRANSITION(`Only a COLLECTED booking can be cancelled here; this one is ${booking.status}`);
+  }
+  booking.status = 'CANCELLED';
+  booking.cancelBy = 'ADMIN';
+  booking.cancelReason = trimmed;
+  await saveTransition(booking, 'COLLECTED');
+  await recordEvent({ booking, fromStatus: 'COLLECTED', toStatus: 'CANCELLED', actorType: 'ADMIN', actorId: adminId, reason: trimmed });
+  if (keptFee != null) {
+    await recordPaymentReceived({ lab: { _id: booking.lab }, bookingId: booking._id, amount: keptFee, method: keptFeeMethod, actor: { _id: adminId } });
+  }
+  notifyBookingStatus(booking).catch(() => {});
+  return Booking.findById(booking._id);
 };

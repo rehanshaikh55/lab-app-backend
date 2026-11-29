@@ -1,6 +1,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import bcrypt from 'bcryptjs';
+import mongoose from 'mongoose';
 import { setupTestApp, teardownTestApp } from './helpers/buildApp.js';
 import User from '../models/user.js';
 import Lab from '../models/lab.js';
@@ -119,17 +120,56 @@ test('reject / cancel before collection writes nothing', async () => {
   assert.equal(await getLabBalance(lab._id), 0);
 });
 
-test('COLLECTED → CANCELLED writes reversal −owedToLabzy; balance back to 0', async () => {
+test('partner reject and customer cancel are refused once the sample is collected (409)', async () => {
   const b = await makeBooking();
   assert.equal((await call('POST', `/api/partner/bookings/${b._id}/mark-collected`, ownerToken)).statusCode, 200);
+  const reject = await call('POST', `/api/partner/bookings/${b._id}/reject`, ownerToken, { payload: {} });
+  assert.equal(reject.statusCode, 409, reject.body);
+  assert.equal(reject.json().type, ERR('INVALID_BOOKING_TRANSITION'));
   const cancel = await call('POST', `/api/bookings/${b._id}/cancel`, customerToken, { payload: {} });
-  assert.equal(cancel.statusCode, 200, cancel.body);
+  assert.equal(cancel.statusCode, 409, cancel.body);
+  assert.equal(cancel.json().type, ERR('INVALID_BOOKING_TRANSITION'));
+  assert.equal((await Booking.findById(b._id)).status, 'COLLECTED');
+  assert.deepEqual((await entriesFor(b)).map((e) => e.type), ['BOOKING_EARNED']);
+  assert.equal(await getLabBalance(lab._id), 129);
+});
+
+test('admin cancelCollectedBooking: COLLECTED → CANCELLED writes reversal −owedToLabzy; balance back to 0', async () => {
+  const { cancelCollectedBooking } = await import('../services/adminFinanceService.js');
+  const adminId = new mongoose.Types.ObjectId();
+  const b = await makeBooking();
+  assert.equal((await call('POST', `/api/partner/bookings/${b._id}/mark-collected`, ownerToken)).statusCode, 200);
+  await assert.rejects(cancelCollectedBooking({ bookingId: b._id, adminId, reason: '  ' }), /reason/i);
+  const cancelled = await cancelCollectedBooking({ bookingId: b._id, adminId, reason: 'Sample lost in transit' });
+  assert.equal(cancelled.status, 'CANCELLED');
+  assert.equal(cancelled.cancelBy, 'ADMIN');
   const entries = await entriesFor(b);
   assert.deepEqual(entries.map((e) => [e.type, e.amount]), [['BOOKING_EARNED', 129], ['BOOKING_REVERSAL', -129]]);
   assert.equal(await getLabBalance(lab._id), 0);
-  // Replaying the cancellation never reverses twice.
+  const ev = await BookingEvent.findOne({ booking: b._id, toStatus: 'CANCELLED' }).lean();
+  assert.equal(ev.actorType, 'ADMIN');
+  assert.equal(String(ev.actorId), String(adminId));
+  // Replaying the cancellation never reverses twice, and a second admin cancel is a 409.
   await applyLedgerForTransition({ booking: await Booking.findById(b._id), fromStatus: 'COLLECTED', toStatus: 'CANCELLED' });
   assert.equal((await entriesFor(b)).length, 2);
+  await assert.rejects(cancelCollectedBooking({ bookingId: b._id, adminId, reason: 'again' }), (e) => e.statusCode === 409);
+  // Only a COLLECTED booking can be cancelled this way.
+  const confirmed = await makeBooking();
+  await assert.rejects(cancelCollectedBooking({ bookingId: confirmed._id, adminId, reason: 'x' }), (e) => e.statusCode === 409);
+  await assert.rejects(cancelCollectedBooking({ bookingId: 'nope', adminId, reason: 'x' }), (e) => e.statusCode === 404);
+});
+
+test('admin cancelCollectedBooking with a kept fee records it like payment-received (commission on the fee)', async () => {
+  const { cancelCollectedBooking } = await import('../services/adminFinanceService.js');
+  const b = await makeBooking();
+  assert.equal((await call('POST', `/api/partner/bookings/${b._id}/mark-collected`, ownerToken)).statusCode, 200);
+  await assert.rejects(cancelCollectedBooking({ bookingId: b._id, adminId: new mongoose.Types.ObjectId(), reason: 'x', keptFee: 1.5 }), (e) => e.statusCode === 400);
+  assert.equal((await Booking.findById(b._id)).status, 'COLLECTED');
+  const res = await cancelCollectedBooking({ bookingId: b._id, adminId: new mongoose.Types.ObjectId(), reason: 'Patient refused report', keptFee: 200 });
+  assert.equal(res.collectedPayment.amount, 200);
+  assert.deepEqual((await entriesFor(b)).map((e) => [e.type, e.amount]),
+    [['BOOKING_EARNED', 129], ['BOOKING_REVERSAL', -129], ['KEPT_FEE_COMMISSION', 30]]);
+  assert.equal(await getLabBalance(lab._id), 30);
 });
 
 test('cancellation without an earned entry writes no reversal', async () => {

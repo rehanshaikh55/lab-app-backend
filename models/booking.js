@@ -38,7 +38,7 @@ const bookingSchema = new mongoose.Schema({
     ],
     default: 'PENDING',
   },
-  cancelBy:        { type: String, enum: ['CUSTOMER', 'LAB', 'SYSTEM', null], default: null },
+  cancelBy:        { type: String, enum: ['CUSTOMER', 'LAB', 'SYSTEM', 'ADMIN', null], default: null },
   rescheduleCount: { type: Number, default: 0 },
   visitOtp:           { type: String },
   visitOtpVerifiedAt: { type: Date, default: null },

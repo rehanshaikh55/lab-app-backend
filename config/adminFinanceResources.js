@@ -96,6 +96,29 @@ export const buildStatementActions = (services = adminFinanceService) => ({
   },
 });
 
+// Bookings: the only way to cancel after the sample is collected (writes the dues reversal). The
+// reason is read from the record's `cancelReason` (edit, save, then Cancel), else generated from the
+// admin's email. A kept fee is recorded through the service (keptFee), not from this action.
+export const buildBookingActions = (services = adminFinanceService) => ({
+  cancelCollected: {
+    actionType: 'record',
+    label: 'Cancel after collection',
+    icon: 'XCircle',
+    guard: 'Cancel this collected booking? The dues Labzy is owed for it are reversed and the patient is notified.',
+    isAccessible: ({ record }) => record?.params?.status === 'COLLECTED',
+    handler: async (request, response, context) => runAction({ context, request, currentAdmin: context.currentAdmin },
+      ({ id, adminId, email, params }) => services.cancelCollectedBooking({
+        bookingId: id, adminId, reason: params.cancelReason || `Cancelled by ${email || 'admin'} in AdminJS`,
+      }),
+      'Booking cancelled'),
+  },
+});
+
+export const bookingOptions = (services) => ({
+  listProperties: ['user', 'lab', 'tests', 'scheduledDate', 'status', 'totalAmount'],
+  actions: buildBookingActions(services),
+});
+
 export const labOptions = (services) => ({
   listProperties: ['name', 'address', 'email', 'phone', 'isVerified', 'onboardingStatus', 'bookingsPausedForDues', 'location.coordinates'],
   filterProperties: ['name', 'onboardingStatus', 'bookingsPausedForDues', 'isVerified'],

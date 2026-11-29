@@ -17,7 +17,7 @@ import LedgerEntry from '../models/ledgerEntry.js';
 import LabChangeLog from '../models/labChangeLog.js';
 import DuesOverview, { ensureDuesOverviewView } from '../models/duesOverview.js';
 import {
-  labOptions, statementOptions, platformSettingsOptions, ledgerEntryOptions, labChangeLogOptions, duesOverviewOptions,
+  labOptions, bookingOptions, statementOptions, platformSettingsOptions, ledgerEntryOptions, labChangeLogOptions, duesOverviewOptions,
 } from './adminFinanceResources.js';
 
 import { authenticate, COOKIE_PASSWORD, createSessionStore } from './config.js';
@@ -54,12 +54,7 @@ export const admin = new AdminJS({
         listProperties: ['name', 'price', ], 
       }
     },
-    {
-      resource: Booking,
-      options: {
-        listProperties: ['user', 'lab', 'tests', 'scheduledDate', 'status', 'totalAmount'],
-      }
-    },
+    { resource: Booking, options: bookingOptions() },
     {
       resource: Lead,
       options: {

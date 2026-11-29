@@ -14,6 +14,16 @@ export const VALID_TRANSITIONS = {
   NO_SHOW:            [],
 };
 
+// Partner reject and customer cancel are allowed only before the sample is collected. Cancelling a
+// COLLECTED booking reverses Labzy's dues, so that is an admin-only action
+// (adminFinanceService.cancelCollectedBooking).
+export const PRE_COLLECTION_STATUSES = ['PENDING', 'CONFIRMED', 'ASSISTANT_ASSIGNED', 'ON_THE_WAY', 'ARRIVED'];
+
+export const assertPreCollectionCancel = (from, detail) => {
+  if (!PRE_COLLECTION_STATUSES.includes(from)) throw Errors.INVALID_BOOKING_TRANSITION(detail);
+  assertTransition(from, 'CANCELLED', detail);
+};
+
 export const canTransition = (from, to) =>
   VALID_TRANSITIONS[from]?.includes(to) ?? false;
 

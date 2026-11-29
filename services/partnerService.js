@@ -9,7 +9,7 @@ import mongoose from 'mongoose';
 import { Errors, DomainError } from '../common/errors.js';
 import { escapeRegex } from './_shared/escapeRegex.js';
 import { readUploadBuffer } from './_shared/readUpload.js';
-import { assertTransition, saveTransition } from './_shared/transitions.js';
+import { assertPreCollectionCancel, assertTransition, saveTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
 import { toPartnerBooking } from './_shared/partnerBooking.js';
 import { getPartnerLab } from './partnerLabService.js';
@@ -143,7 +143,7 @@ export const acceptBooking = async ({ user, labId, bookingId }) => {
 
 export const rejectBooking = async ({ user, labId, bookingId, reason }) => {
   const { booking } = await findPartnerBooking({ user, labId, bookingId }, `/partner/bookings/${bookingId}`);
-  assertTransition(booking.status, 'CANCELLED', `Cannot reject a ${booking.status} booking`);
+  assertPreCollectionCancel(booking.status, `Cannot reject a ${booking.status} booking`);
   const fromStatus = booking.status;
   booking.status = 'CANCELLED';
   booking.cancelBy = 'LAB';

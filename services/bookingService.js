@@ -4,7 +4,7 @@ import Lab from '../models/lab.js';
 import Test from '../models/test.js';
 import { storage } from '../integrations/storage/storage.js';
 import { Errors } from '../common/errors.js';
-import { assertTransition, buildTimeline, saveTransition } from './_shared/transitions.js';
+import { assertPreCollectionCancel, buildTimeline, saveTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
 import { addMinutes, weekdayName } from './_shared/slotTime.js';
 import { reserveSlot, releaseSlot } from './slotCapacityService.js';
@@ -174,7 +174,7 @@ export const cancelBooking = async ({ user, bookingId, reason }) => {
   if (!booking || booking.user.toString() !== user._id.toString()) {
     throw Errors.BOOKING_NOT_FOUND(`/bookings/${bookingId}`);
   }
-  assertTransition(booking.status, 'CANCELLED', `Cannot cancel a ${booking.status} booking`);
+  assertPreCollectionCancel(booking.status, `Cannot cancel a ${booking.status} booking`);
   const fromStatus = booking.status;
   booking.status = 'CANCELLED';
   booking.cancelBy = 'CUSTOMER';

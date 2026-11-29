@@ -39,6 +39,7 @@ const fakeServices = () => {
     calls,
     approveLab: rec('approveLab'), rejectLab: rec('rejectLab'), setDuesPauseOverride: rec('setDuesPauseOverride'),
     confirmDuesPayment: rec('confirmDuesPayment'), waiveStatement: rec('waiveStatement'),
+    rejectPaymentClaim: rec('rejectPaymentClaim'), cancelCollectedBooking: rec('cancelCollectedBooking'),
   };
 };
 
@@ -118,6 +119,22 @@ test('Statement actions: confirm uses the owner-reported amount, waive passes a 
   assert.equal(s.calls[1][0], 'waiveStatement');
   assert.equal(s.calls[1][1].statementId, 'stmt1');
   assert.match(s.calls[1][1].note, /boss@labzy\.test/);
+});
+
+test('Booking action: cancel after collection is offered only on COLLECTED and calls the admin service', async () => {
+  const s = fakeServices();
+  const a = cfg.buildBookingActions(s);
+  assert.equal(a.cancelCollected.actionType, 'record');
+  assert.equal(a.cancelCollected.isAccessible({ record: { params: { status: 'COLLECTED' } } }), true);
+  for (const status of ['CONFIRMED', 'PROCESSING', 'CANCELLED']) {
+    assert.equal(a.cancelCollected.isAccessible({ record: { params: { status } } }), false, status);
+  }
+  await a.cancelCollected.handler({}, {}, ctxFor({ status: 'COLLECTED', cancelReason: 'Sample lost' }, 'bk1'));
+  assert.deepEqual(s.calls[0], ['cancelCollectedBooking', { bookingId: 'bk1', adminId: 'admin1', reason: 'Sample lost' }]);
+  await a.cancelCollected.handler({}, {}, ctxFor({ status: 'COLLECTED' }, 'bk2'));
+  assert.match(s.calls[1][1].reason, /boss@labzy\.test/);
+  const Booking = (await import('../models/booking.js')).default;
+  assert.equal(optionsFor(Booking).actions.cancelCollected.actionType, 'record');
 });
 
 test('PlatformSettings edit hook invalidates the cached settings', async () => {
