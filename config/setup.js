@@ -11,6 +11,15 @@ import Lead from '../models/lead.js';
 import BlogPost from '../models/blogPost.js';
 import { blogAdminOptions } from '../services/blogPublishing.js';
 
+import PlatformSettings from '../models/platformSettings.js';
+import Statement from '../models/statement.js';
+import LedgerEntry from '../models/ledgerEntry.js';
+import LabChangeLog from '../models/labChangeLog.js';
+import DuesOverview, { ensureDuesOverviewView } from '../models/duesOverview.js';
+import {
+  labOptions, statementOptions, platformSettingsOptions, ledgerEntryOptions, labChangeLogOptions, duesOverviewOptions,
+} from './adminFinanceResources.js';
+
 import { authenticate, COOKIE_PASSWORD, createSessionStore } from './config.js';
 import { dark, light } from '@adminjs/themes';
 
@@ -33,12 +42,12 @@ export const admin = new AdminJS({
         filterProperties: ['email', 'role'],
       }
     },
-    {
-      resource: Lab,
-      options: {
-        listProperties: ['name', 'address', 'email', 'phone', 'isVerified', 'location.coordinates'],
-      }
-    },
+    { resource: Lab, options: labOptions() },
+    { resource: PlatformSettings, options: platformSettingsOptions },
+    { resource: Statement, options: statementOptions() },
+    { resource: LedgerEntry, options: ledgerEntryOptions },
+    { resource: DuesOverview, options: duesOverviewOptions },
+    { resource: LabChangeLog, options: labChangeLogOptions },
     {
       resource: Test,
       options: {
@@ -83,6 +92,11 @@ export const admin = new AdminJS({
 
 export const buildAdminRouter= async(app)=>{
   const store = createSessionStore();
+  try {
+    await ensureDuesOverviewView();
+  } catch (error) {
+    console.log("Dues overview view could not be created:", error?.message || error);
+  }
   try {
     await AdminJSFastify.buildAuthenticatedRouter(
       admin,

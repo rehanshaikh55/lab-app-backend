@@ -1,6 +1,7 @@
 import HealthPackage from '../models/healthPackage.js';
 import Lab from '../models/lab.js';
 import { Errors } from '../common/errors.js';
+import { escapeRegex } from './_shared/escapeRegex.js';
 import { PUBLIC_LAB_FILTER } from './labCatalogService.js';
 
 // Patients only see packages owned by a public lab. Templates (lab: null) are never listed:
@@ -16,7 +17,7 @@ export const listPackages = async (q) => {
   const filter = { isActive: true, lab: { $in: await publicLabIds() } };
   if (q.category) filter.category = q.category;
   if (q.lab) filter.lab = filter.lab.$in.some((id) => String(id) === String(q.lab)) ? q.lab : { $in: [] };
-  if (q.q) filter.name = { $regex: new RegExp(q.q, 'i') };
+  if (q.q) filter.name = { $regex: new RegExp(escapeRegex(String(q.q)), 'i') };
   const page = parseInt(q.page) || 1;
   const limit = Math.min(parseInt(q.limit) || 20, 100);
   const skip = (page - 1) * limit;

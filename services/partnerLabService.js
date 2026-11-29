@@ -89,6 +89,17 @@ export const createLab = async ({ user, name, phone, address, location }) => {
   return toDashboardLab(lab);
 };
 
+// What a receptionist may see of their own branch: operating details only. No payout bank, KYC
+// review internals, commission or dues-override fields.
+const STAFF_LAB_FIELDS = [
+  '_id', 'name', 'address', 'location', 'phone', 'email', 'openingHours', 'slotMatrix', 'photos',
+  'description', 'amenities', 'isActive', 'isVerified', 'onboardingStatus', 'bookingsPausedForDues', 'policy',
+];
+export const getStaffLab = async ({ user, labId }) => {
+  const obj = (await getPartnerLab({ user, labId })).toObject();
+  return Object.fromEntries(STAFF_LAB_FIELDS.filter((k) => obj[k] !== undefined).map((k) => [k, obj[k]]));
+};
+
 export const getOwnerLab = async ({ user, labId }) => toDashboardLab(await getPartnerLab({ user, labId }));
 
 // The lab an owner may edit: never one that is waiting for review.

@@ -15,8 +15,13 @@ export const createLab = asyncHandler(async (req, reply) =>
     }),
   }));
 
-export const getLab = asyncHandler(async (req, reply) =>
-  reply.code(200).send({ lab: await partnerLabService.getOwnerLab(partnerCtx(req)) }));
+export const getLab = asyncHandler(async (req, reply) => {
+  const isOwner = (req.user.roles || []).includes('LAB_OWNER');
+  const lab = isOwner
+    ? await partnerLabService.getOwnerLab(partnerCtx(req))
+    : await partnerLabService.getStaffLab(partnerCtx(req));
+  return reply.code(200).send({ lab });
+});
 
 export const updateProfile = asyncHandler(async (req, reply) =>
   reply.code(200).send({ lab: await partnerLabService.updateLabProfile({ ...partnerCtx(req), update: req.body }) }));

@@ -4,7 +4,10 @@ import BookingEvent from '../models/bookingEvent.js';
 import User from '../models/user.js';
 import LabAssistant from '../models/labAssistant.js';
 import { storage } from '../integrations/storage/storage.js';
-import { Errors } from '../common/errors.js';
+import Report from '../models/report.js';
+import mongoose from 'mongoose';
+import { Errors, DomainError } from '../common/errors.js';
+import { escapeRegex } from './_shared/escapeRegex.js';
 import { readUploadBuffer } from './_shared/readUpload.js';
 import { assertTransition, saveTransition } from './_shared/transitions.js';
 import { recordEvent } from './_shared/events.js';
@@ -20,7 +23,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const actorTypeOf = (user) => ((user.roles || []).includes('LAB_OWNER') ? 'LAB_OWNER' : 'LAB_RECEPTIONIST');
 
-const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Time each booking was collected (first COLLECTED event), or null. One query for the whole list.
+const withCollectedAt = async (bookings) => {
+  const events = await BookingEvent.find({ booking: { $in: bookings.map((b) => b._id) }, toStatus: 'COLLECTED' })
+    .sort({ createdAt: 1 }).select('booking createdAt').lean();
+  const at = new Map();
+  for (const e of events) if (!at.has(String(e.booking))) at.set(String(e.booking), e.createdAt);
+  return bookings.map((b) => ({ ...toPartnerBooking(b), collectedAt: at.get(String(b._id)) ?? null }));
+};
 
 const findPartnerBooking = async ({ user, labId, bookingId }, instance) => {
   const lab = await getPartnerLab({ user, labId });
@@ -40,10 +50,10 @@ export const getDailyBookings = async ({ user, labId }) => {
     scheduledDate: { $gte: today, $lt: tomorrow },
   })
     .populate('user', 'name phone email')
-    .populate('tests', 'name price')
+    .populate('tests', 'name price turnaroundHours')
     .populate('labAssistant', 'name phone')
     .sort({ 'slot.start': 1 });
-  return { bookings: bookings.map(toPartnerBooking), date: today.toISOString().split('T')[0] };
+  return { bookings: await withCollectedAt(bookings), date: today.toISOString().split('T')[0] };
 };
 
 // `from`/`to` are inclusive calendar days on scheduledDate. `q` matches the booking code,
@@ -69,14 +79,14 @@ export const getPartnerBookings = async ({ user, labId, status, from, to, q, pag
   const [bookings, total] = await Promise.all([
     Booking.find(query)
       .populate('user', 'name phone email')
-      .populate('tests', 'name price')
+      .populate('tests', 'name price turnaroundHours')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(parseInt(limit)),
     Booking.countDocuments(query),
   ]);
   return {
-    bookings: bookings.map(toPartnerBooking),
+    bookings: await withCollectedAt(bookings),
     total,
     page: parseInt(page),
     limit: parseInt(limit),
@@ -109,14 +119,14 @@ export const getTodaySummary = async ({ user, labId }) => {
     Booking.countDocuments({ ...match, status: 'COMPLETED' }),
     Booking.find({ ...match, status: 'PENDING' })
       .populate('user', 'name phone')
-      .populate('tests', 'name price')
+      .populate('tests', 'name price turnaroundHours')
       .sort({ createdAt: 1 })
       .limit(10),
   ]);
   return {
     lab: { id: lab._id, name: lab.name },
     stats: { total, pending, inProgress, done },
-    requests: requests.map(toPartnerBooking),
+    requests: await withCollectedAt(requests),
   };
 };
 
@@ -209,9 +219,24 @@ export const linkReport = async ({ user, labId, bookingId, uri, checksum, testId
   return report;
 };
 
-export const listAssistants = async ({ user, labId }) => {
+// Short-lived signed URL for one report of a booking of this lab (another lab's is a 404).
+export const getReportUrl = async ({ user, labId, bookingId, reportId }) => {
+  const instance = `/partner/bookings/${bookingId}/reports/${reportId}/url`;
+  const { booking } = await findPartnerBooking({ user, labId, bookingId }, instance);
+  if (!mongoose.isValidObjectId(reportId)) throw Errors.NOT_FOUND('Report', instance);
+  const report = await Report.findOne({ _id: reportId, booking: booking._id });
+  if (!report) throw Errors.NOT_FOUND('Report', instance);
+  const url = await storage.getSignedUrl(report.file.uri);
+  // The storage helper falls back to returning the raw path when signing fails; never hand that out.
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+    throw new DomainError('REPORT_UNAVAILABLE', 503, 'The report file is not available right now, please try again shortly', instance);
+  }
+  return { url };
+};
+
+export const listAssistants = async ({ user, labId, includeInactive = false }) => {
   const lab = await getPartnerLab({ user, labId });
-  return LabAssistant.find({ lab: lab._id, isActive: true });
+  return LabAssistant.find({ lab: lab._id, ...(includeInactive ? {} : { isActive: true }) });
 };
 
 export const createAssistant = async ({ user, labId, name, phone, assistantUserId }) => {
@@ -285,15 +310,16 @@ export const getRevenueAnalytics = async ({ user, labId, from, to }) => {
   const lab = await getPartnerLab({ user, labId });
   const match = { lab: lab._id, status: 'COMPLETED' };
   if (from || to) {
+    // Calendar days in IST: `from` starts at 00:00 IST, `to` includes the whole IST day.
     match.createdAt = {};
-    if (from) match.createdAt.$gte = new Date(from);
-    if (to) match.createdAt.$lte = new Date(to);
+    if (from) match.createdAt.$gte = new Date(`${from}T00:00:00+05:30`);
+    if (to) match.createdAt.$lt = new Date(new Date(`${to}T00:00:00+05:30`).getTime() + DAY_MS);
   }
   const revenue = await Booking.aggregate([
     { $match: match },
     {
       $group: {
-        _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+        _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: '+05:30' } },
         revenue: { $sum: '$totalAmount' },
         count: { $sum: 1 },
       },

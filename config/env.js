@@ -11,6 +11,7 @@ export const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:3000';
 export const CORS_ORIGINS = [...new Set([
   FRONTEND_URL,
   'https://labzy-web.onrender.com',
+  ...(process.env.PARTNER_DASHBOARD_URL ? [process.env.PARTNER_DASHBOARD_URL.trim()] : []), // lab-owner web dashboard
   ...(process.env.CORS_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean),
 ])];
 export const FIREBASE_SERVICE_ACCOUNT_PATH = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;

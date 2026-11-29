@@ -96,7 +96,20 @@ export const linkReport = asyncHandler(async (req, reply) =>
   }));
 
 export const listAssistants = asyncHandler(async (req, reply) =>
-  reply.code(200).send({ assistants: await partnerService.listAssistants(partnerCtx(req)) }));
+  reply.code(200).send({
+    assistants: await partnerService.listAssistants({
+      ...partnerCtx(req),
+      // Only owners may see deactivated assistants; for staff the flag is ignored.
+      includeInactive: req.query?.includeInactive === true && (req.user.roles || []).includes('LAB_OWNER'),
+    }),
+  }));
+
+export const getReportUrl = asyncHandler(async (req, reply) =>
+  reply.code(200).send(await partnerService.getReportUrl({
+    ...partnerCtx(req),
+    bookingId: req.params.id,
+    reportId: req.params.reportId,
+  })));
 
 export const createAssistant = asyncHandler(async (req, reply) =>
   reply.code(201).send({

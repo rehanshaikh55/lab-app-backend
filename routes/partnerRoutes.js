@@ -15,6 +15,7 @@ import {
   uploadReport,
   linkReport,
   listAssistants,
+  getReportUrl,
   createAssistant,
   updateAssistant,
   setAssistantAvailability,
@@ -120,6 +121,11 @@ export const partnerRoutes = async (fastify) => {
     },
   }, reassignAssistant);
 
+  fastify.get('/partner/bookings/:id/reports/:reportId/url', {
+    ...staffAuth,
+    schema: { params: { type: 'object', required: ['id', 'reportId'], properties: { id: { type: 'string' }, reportId: { type: 'string' } } } },
+  }, getReportUrl);
+
   fastify.post('/partner/reports/upload', staffAuth, uploadReport);
 
   fastify.post('/partner/bookings/:id/report', {
@@ -155,7 +161,10 @@ export const partnerRoutes = async (fastify) => {
     },
   }, linkReport);
 
-  fastify.get('/partner/assistants', staffAuth, listAssistants);
+  fastify.get('/partner/assistants', {
+    ...staffAuth,
+    schema: { querystring: { type: 'object', properties: { includeInactive: { type: 'boolean' } } } },
+  }, listAssistants);
 
   fastify.post('/partner/assistants', {
     ...ownerAuth,

@@ -66,7 +66,9 @@ When the access token expires, call `POST /api/auth/refresh` with the refresh to
 | Environment | Allowed origins |
 |---|---|
 | Development | All (`*`) |
-| Production | `FRONTEND_URL` env value only |
+| Production | `FRONTEND_URL`, the Labzy landing site, and every origin in the comma-separated `CORS_ORIGINS` env value (add the partner dashboard's URL there) |
+
+Allowed methods: `GET, POST, PUT, PATCH, DELETE, OPTIONS`. Allowed request headers: `Content-Type`, `Authorization`, `X-Lab-Id` (see 12.16).
 
 ---
 
@@ -1106,11 +1108,7 @@ POST /api/subscriptions/:id/cancel
 
 ## 12. Partner (Lab Owner) Endpoints
 
-All endpoints in this section require:
-- **Auth:** Required
-- **Role:** LAB_OWNER
-
-The authenticated lab owner only sees data for their own lab.
+All endpoints in this section require **Auth** and one of the roles **LAB_OWNER** or **LAB_RECEPTIONIST**; sections 12.16 and 12.17 list which endpoints are owner-only. They act on the lab chosen by the `X-Lab-Id` header (12.16) and only ever return data for that lab. Commission is never shown to lab owners or staff (12.17). Sections 12.16 to 12.23 cover branches, onboarding, catalog, earnings and the other newer endpoints.
 
 ---
 
@@ -1283,7 +1281,10 @@ POST /api/partner/bookings/:id/report
 
 ```
 GET /api/partner/assistants
+GET /api/partner/assistants?includeInactive=true   (owner only)
 ```
+
+By default only active assistants are returned. `includeInactive=true` also returns deactivated ones for the owner; it is ignored for receptionists.
 
 **Response 200:**
 ```json
@@ -1400,6 +1401,8 @@ GET /api/partner/analytics/overview
 
 ### 12.13 Analytics — Revenue Over Time
 
+Owner only. `from` and `to` are calendar days (`YYYY-MM-DD`) in IST: `from` starts at 00:00 IST and `to` includes the whole day. Daily buckets (`_id`) are IST days.
+
 ```
 GET /api/partner/analytics/revenue
 ```
@@ -1468,12 +1471,107 @@ GET /api/partner/customers/:customerId/history
 
 ---
 
+### 12.16 Working with several branches: `X-Lab-Id`
+
+An owner can run several labs ("branches"). Every `/api/partner/*` request acts on one lab, chosen with the **`X-Lab-Id`** request header (a lab `_id`).
+
+| Caller | Behaviour |
+|---|---|
+| Owner with one active lab | Header optional |
+| Owner with several active labs | Header **required**, otherwise `400 LAB_SELECTION_REQUIRED` |
+| Owner, header = a lab they don't own / unknown / malformed | `404 LAB_NOT_FOUND` |
+| Receptionist | Pinned to their own branch. The header may be omitted; naming any other lab is `404 LAB_NOT_FOUND` |
+
+`GET /api/partner/labs` (owner only) lists the owner's branches for the switcher: `{ "labs": [{ "_id", "name", "onboardingStatus", "bookingsPausedForDues" }] }`.
+
+Browsers must be allowed to send the header: the backend's CORS config lists `Authorization`, `Content-Type` and `X-Lab-Id` as allowed request headers, and the dashboard's origin must be in `CORS_ORIGINS`.
+
+### 12.17 Roles on `/api/partner/*` and the owner-hidden pricing rule
+
+| Area | LAB_OWNER | LAB_RECEPTIONIST |
+|---|---|---|
+| `GET /partner/today`, `/partner/bookings`, `/partner/bookings/daily`, `/partner/bookings/:id`, booking actions (accept, reject, mark-collected, mark-processing, payment-received, reassign), report upload/link, `GET /partner/bookings/:id/reports/:reportId/url`, `/partner/tat-board`, `GET /partner/assistants` | yes | yes (own branch) |
+| `GET /partner/lab` | full dashboard view | owner-safe view (12.18) |
+| `GET /partner/tests`, `/partner/packages`, `/partner/package-templates` | yes | yes (read only) |
+| Catalog writes, lab profile/hours/policy/payment/KYC/submit, assistants create/update/availability, analytics, earnings, ledger, statements, staff, `/partner/labs` | yes | **403** |
+
+**Owner-hidden pricing.** Lab owners and their staff never see Labzy's commission. Booking payloads under `/api/partner/*` carry a `pricing` object with only `labPrice`, `collectionFee`, `convenienceFee`, `couponDiscount`, `labEarns` ("You earn") and `patientPays` ("Collect from patient"). `commission`, `commissionRate` and `owedToLabzy` are never returned on any partner endpoint (bookings, ledger, statements, lab). Money amounts are whole rupees. Statements show totals including `dueToLabzy` ("Due to Labzy"). Bookings made before pricing snapshots existed have no `pricing` field.
+
+### 12.18 Lab onboarding and settings
+
+A lab is `DRAFT`, then (owner submits) `SUBMITTED`, then (Labzy admin reviews in AdminJS) `APPROVED` or `REJECTED`. Only `APPROVED` labs are visible to patients. A `REJECTED` lab can be edited and submitted again; a `SUBMITTED` lab can't be edited (`409 LAB_UNDER_REVIEW`). Bodies are strict: unknown keys (for example `onboardingStatus`, `isVerified`, `commissionRate`) are a `400`.
+
+| Method and path | Role | Description |
+|---|---|---|
+| `POST /api/partner/lab` | owner | Create a DRAFT lab (also how a branch is added). Body: `name`, `address{line1,line2?,city,state,zipCode}`, `location{lat,lng}`, `phone?`. `201 { lab }` |
+| `GET /api/partner/lab` | owner, receptionist | Owner: `{ lab }` full dashboard view (including `onboardingStatus`, `kyc`, `payoutBank`; never `commissionRate`). Receptionist: owner-safe view of their own branch only: name, address, location, phone, email, hours, slot matrix, photos, description, amenities, policy, status flags. No `payoutBank`, no KYC review fields, no `commissionRate` |
+| `PUT /api/partner/lab` | owner | Profile: `name`, `phone`, `email`, `description`, `offerText`, `amenities`, `address`, `location` (at least one) |
+| `PUT /api/partner/lab/hours` | owner | `openingHours` (per weekday `{open, close, isClosed}`) and/or `slotMatrix {duration, intervalMinutes, maxBookingsPerSlot}` |
+| `PUT /api/partner/lab/policy` | owner | `homeCollectionFee`, `homeCollectionWaiverAbove`, `cancellationFee`, `cancellationCutoffHours`, `noShowFee` |
+| `PUT /api/partner/lab/payment` | owner | `upiId` (required), `upiName`. On an APPROVED lab, changes to name, address, location and UPI are logged and Labzy admins are notified |
+| `POST /api/partner/lab/kyc` | owner | `multipart/form-data`: `type` (`LAB_LICENCE`, `NABL`, `OWNER_ID`, `PAN`, `OTHER`) then `file` (max 10 MB). `201` |
+| `POST /api/partner/lab/submit` | owner | Submit for review. `422 ONBOARDING_INCOMPLETE` with a `missing` list if something is required first |
+
+### 12.19 Catalog: tests and packages (owner writes, staff read)
+
+Prices are whole rupees above zero and `mrp >= price`; otherwise `400 INVALID_PRICE`. Writes are refused while the lab is under review.
+
+| Method and path | Role | Description |
+|---|---|---|
+| `GET /api/partner/tests` | owner, receptionist | The lab's tests |
+| `POST /api/partner/tests` | owner | Body: `name`, `price`, `mrp`, `turnaroundHours`, `sampleType` (`Blood`, `Urine`, `Stool`, `Swab`, `Imaging`, `Other`), `homeCollection` (all required); `catalogCode`, `fastingHours`, `description` optional. A duplicate active `catalogCode` is `409` |
+| `PUT /api/partner/tests/:id` | owner | Same fields |
+| `PATCH /api/partner/tests/:id/active` | owner | `{ isActive }` |
+| `GET /api/partner/packages` | owner, receptionist | The lab's health packages |
+| `POST /api/partner/packages` | owner | `name`, `tests` (ids of the lab's own tests), `price`, `mrp`; `description` optional |
+| `PUT /api/partner/packages/:id` | owner | Same fields |
+| `PATCH /api/partner/packages/:id/active` | owner | `{ isActive }` |
+| `GET /api/partner/package-templates` | owner, receptionist | Platform package templates a lab can adopt |
+| `POST /api/partner/package-templates/:id/adopt` | owner | `{ price, mrp }`: creates the lab's own copy |
+
+### 12.20 Earnings, ledger and statements (owner)
+
+Labzy's model is `LAB_COLLECTS`: the lab collects the full amount from the patient and owes Labzy its commission plus the convenience fee. The weekly **Statement of dues** (never a tax invoice) runs Monday 00:00 to next Monday 00:00 IST and is due 7 days after the week ends; dues overdue past the grace period pause new bookings for the lab (`bookingsPausedForDues`). A patient app that still sends `paymentMethod: "ONLINE"` is treated as `PAY_AT_LAB`.
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/partner/earnings/summary?all=false` | `{ thisWeek{periodStart,bookings,collectFromPatients,labEarned,dueToLabzy}, balance, oldestUnpaidDueDate, oldestUnpaidStatementId, bookingsPausedForDues, labzyUpi{upiId,name} }`. With `all=true`: `{ branches[], totals }` across all of the owner's branches |
+| `GET /api/partner/ledger?from&to&page&limit` | `{ entries, total, page, limit }`. `from`/`to` are IST calendar days (`to` includes the whole day). Booking rows carry `patientPays` and `labEarns`; other rows carry `amount` and `dueToLabzy` |
+| `GET /api/partner/statements?page&limit` | `{ statements, total, ... }` |
+| `GET /api/partner/statements/:id` | `{ statement, entries }` (statement totals include `dueToLabzy`) |
+| `GET /api/partner/statements/:id/pdf` | `Accept: application/json` gives `{ url }` (short-lived signed URL); otherwise a `302` to it. Regenerated if missing; `503 PDF_UNAVAILABLE` if it can't be prepared |
+| `POST /api/partner/statements/:id/mark-paid` | Body `{ amount, utr }` (whole rupees, UTR 6-30 letters/digits). Records the owner's claim; Labzy confirms it in AdminJS. A second claim while one is pending is `409 PAYMENT_ALREADY_PENDING` |
+
+### 12.21 Report signed URL
+
+```
+GET /api/partner/bookings/:id/reports/:reportId/url
+```
+Roles: LAB_OWNER, LAB_RECEPTIONIST. The booking must belong to the acting lab and the report to that booking (otherwise `404`). **Response 200:** `{ "url": "https://..." }`, a short-lived signed link to the report PDF. If storage can't produce a signed link: `503 REPORT_UNAVAILABLE`.
+
+### 12.22 Bookings payload additions
+
+`GET /api/partner/today` (`requests`), `/api/partner/bookings` and `/api/partner/bookings/daily` return, per booking, `collectedAt` (ISO time the sample was collected, or `null`) and `tests[]` populated with `{ _id, name, price, turnaroundHours }`.
+
+### 12.23 AdminJS (Labzy staff, `/admin`)
+
+Not part of the public API; used by Labzy admins.
+- **Lab**: list shows `onboardingStatus` and `bookingsPausedForDues`; `commissionRate` is editable; record actions **Approve**, **Reject** (uses the "KYC review note" saved on the lab first) and **Override pause (7 days)**.
+- **Statement**: filter by status; record actions **Confirm payment** (confirms the amount the owner reported in `pendingPayment`) and **Waive**.
+- **LedgerEntry**: list/show only; **New** can only create an `ADJUSTMENT` (amount: + owes Labzy, - credit).
+- **LabChangeLog**: read-only audit of edits to approved labs.
+- **PlatformSettings**: edit commission rate, convenience fee, grace days and Labzy's UPI id; changes apply immediately.
+- **DuesOverview**: lab, balance, oldest unpaid due date, paused.
+
+---
+
 ## 13. Role Reference
 
 | Role | Description | Key Permissions |
 |---|---|---|
 | `CUSTOMER` | End-user booking tests | Create bookings, manage subscriptions, view own reports |
-| `LAB_OWNER` | Lab administrator | Accept/reject bookings, upload reports, manage assistants, view analytics |
+| `LAB_OWNER` | Lab administrator | Accept/reject bookings, upload reports, manage assistants, catalog, onboarding, earnings and statements, analytics, staff |
+| `LAB_RECEPTIONIST` | Branch front desk | Day-to-day booking work, report upload, read catalog and own lab view, for their own branch only (12.17) |
 | `LAB_ASSISTANT` | Field staff | (Assigned to bookings; limited API access) |
 | `ADMIN` | Platform administrator | Full access |
 

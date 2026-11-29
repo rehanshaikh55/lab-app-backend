@@ -136,10 +136,11 @@ export const partnerLabRoutes = async (fastify) => {
   // Onboarding and lab settings are owner-only. Every route except create acts on the lab
   // chosen by X-Lab-Id (via getPartnerLab).
   const ownerAuth = { preHandler: [verifyJWT, requireRoles('LAB_OWNER')] };
+  const staffAuth = { preHandler: [verifyJWT, requireRoles('LAB_OWNER', 'LAB_RECEPTIONIST')] };
 
   // Creates a DRAFT lab; also how an owner adds another branch.
   fastify.post('/partner/lab', { ...ownerAuth, schema: { body: createBody } }, createLab);
-  fastify.get('/partner/lab', ownerAuth, getLab);
+  fastify.get('/partner/lab', staffAuth, getLab);
   fastify.put('/partner/lab', { ...ownerAuth, schema: { body: profileBody } }, updateProfile);
   fastify.put('/partner/lab/hours', { ...ownerAuth, schema: { body: hoursBody } }, updateHours);
   fastify.put('/partner/lab/policy', { ...ownerAuth, schema: { body: policyBody } }, updatePolicy);
@@ -149,7 +150,6 @@ export const partnerLabRoutes = async (fastify) => {
   fastify.post('/partner/lab/submit', { ...ownerAuth, schema: { body: emptyBody } }, submitLab);
 
   // Catalog: staff (owner and receptionist) read, only the owner writes.
-  const staffAuth = { preHandler: [verifyJWT, requireRoles('LAB_OWNER', 'LAB_RECEPTIONIST')] };
   const body = (schema) => ({ ...ownerAuth, schema: { body: schema } });
   const withId = (schema) => ({ ...ownerAuth, schema: { params: idParams, body: schema } });
 
