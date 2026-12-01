@@ -4,7 +4,8 @@ import mongoose from 'mongoose';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import { connectDB } from "./config/connect.js";
-import { PORT, NODE_ENV, CORS_ORIGINS } from "./config/env.js";
+import { PORT, NODE_ENV, CORS_ORIGINS, ADMIN_HOST } from "./config/env.js";
+import { registerAdminHost } from "./common/adminHost.js";
 import { assertRequiredEnv } from "./config/env.js";
 import { admin, buildAdminRouter } from "./config/setup.js";
 import { registerRoutes } from "./routes/index.js";
@@ -18,6 +19,8 @@ export const buildApp = async ({ withAdmin = true } = {}) => {
     trustProxy: true,
     logger: { level: NODE_ENV === 'production' ? 'info' : 'debug' },
   });
+
+  registerAdminHost(app, ADMIN_HOST);
 
   await app.register(cors, {
     origin: CORS_ORIGINS,

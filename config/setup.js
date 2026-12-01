@@ -106,8 +106,9 @@ export const buildAdminRouter= async(app)=>{
           saveUnintialized:true,
           secret:COOKIE_PASSWORD,
           cookie:{
-            httpOnly:process.env.NODE_ENV === "production",
+            httpOnly:true,
             secure:process.env.NODE_ENV === "production",
+            sameSite:"lax", // host-only cookie: deliberately no `domain`
           }
       }
     )

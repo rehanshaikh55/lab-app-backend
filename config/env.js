@@ -14,6 +14,8 @@ export const CORS_ORIGINS = [...new Set([
   ...(process.env.PARTNER_DASHBOARD_URL ? [process.env.PARTNER_DASHBOARD_URL.trim()] : []), // lab-owner web dashboard
   ...(process.env.CORS_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean),
 ])];
+// Hostname that serves the AdminJS panel (e.g. apus.labzy.co.in); unset = /admin on any host.
+export const ADMIN_HOST = (process.env.ADMIN_HOST || '').trim().toLowerCase() || undefined;
 export const FIREBASE_SERVICE_ACCOUNT_PATH = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
 export const FIREBASE_STORAGE_BUCKET = process.env.FIREBASE_STORAGE_BUCKET;
 export const GOOGLE_MAPS_API_KEY = process.env.GOOGLE_MAPS_API_KEY;

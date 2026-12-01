@@ -34,6 +34,14 @@
 | File storage | Firebase Storage |
 | Default content-type | `application/json` |
 
+### Domains
+
+| Purpose | Host | Notes |
+|---|---|---|
+| API | Render service URL (or `api.labzy.co.in` if added) | `/api/*` works on every host |
+| Admin panel | `apus.labzy.co.in` | set `ADMIN_HOST=apus.labzy.co.in`; `/` redirects to `/admin`, `/admin` is 404 elsewhere |
+| Lab-owner dashboard | `dashboard.labzy.co.in` | add to CORS: `PARTNER_DASHBOARD_URL=https://dashboard.labzy.co.in` (or `CORS_ORIGINS`) |
+
 All routes below are relative to `/api`. Example: `POST /api/auth/login`.
 
 ---

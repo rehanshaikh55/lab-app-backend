@@ -38,7 +38,10 @@ services:
       - key: CORS_ORIGINS
         sync: false
       # Lab-owner web dashboard origin (e.g. https://partner.labzy.in); added to the CORS allow-list.
-      - key: PARTNER_DASHBOARD_URL
+      - key: PARTNER_DASHBOARD_URL # e.g. https://dashboard.labzy.co.in
+        sync: false
+      # Admin panel hostname (e.g. apus.labzy.co.in); /admin is 404 on any other host.
+      - key: ADMIN_HOST
         sync: false
       # Email: Render's free plan blocks SMTP, so send through Brevo's HTTPS API.
       # EMAIL_FROM must be a sender verified in Brevo (Senders & IP).
