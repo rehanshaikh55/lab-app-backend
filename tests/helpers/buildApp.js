@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 
 let mongod;
 
-export const setupTestApp = async () => {
+export const setupTestApp = async ({ withAdmin = false } = {}) => {
   mongod = await MongoMemoryServer.create();
   const uri = mongod.getUri();
   process.env.JWT_SECRET = 'test-secret';
@@ -14,7 +14,7 @@ export const setupTestApp = async () => {
 
   await mongoose.connect(uri);
   const { buildApp } = await import('../../app.js');
-  const app = await buildApp({ withAdmin: false });
+  const app = await buildApp({ withAdmin });
   await app.ready();
   return app;
 };

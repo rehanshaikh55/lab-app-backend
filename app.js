@@ -65,7 +65,10 @@ export const buildApp = async ({ withAdmin = true } = {}) => {
   });
 
   if (withAdmin) {
-    await buildAdminRouter(app);
+    // Its own encapsulated scope: AdminJS registers @fastify/multipart with attachFieldsToBody
+    // on the instance it is given. On the root app that hook consumes every multipart body
+    // before our routes call req.file(), so all uploads (KYC, reports, prescriptions) fail.
+    await app.register(buildAdminRouter);
   }
 
   return app;

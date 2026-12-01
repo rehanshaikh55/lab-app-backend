@@ -87,6 +87,8 @@ export const admin = new AdminJS({
 
 export const buildAdminRouter= async(app)=>{
   const store = createSessionStore();
+  // The session store holds its own MongoClient; close it with the app so shutdown completes.
+  app.addHook('onClose', async () => { await store?.client?.close(); });
   try {
     await ensureDuesOverviewView();
   } catch (error) {
