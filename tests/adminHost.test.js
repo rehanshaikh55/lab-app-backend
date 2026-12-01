@@ -24,10 +24,23 @@ test('with ADMIN_HOST: / on the admin host redirects to /admin', async () => {
   await app.close();
 });
 
-test('with ADMIN_HOST: honours X-Forwarded-Host', async () => {
+test('with ADMIN_HOST: ignores a spoofed X-Forwarded-Host', async () => {
   const app = await build('apus.labzy.co.in');
-  const res = await app.inject({ method: 'GET', url: '/', headers: { host: 'svc.onrender.com', 'x-forwarded-host': 'apus.labzy.co.in' } });
-  assert.equal(res.statusCode, 302);
+  const res = await app.inject({ method: 'GET', url: '/admin', headers: { host: 'api.onrender.com', 'x-forwarded-host': 'apus.labzy.co.in' } });
+  assert.equal(res.statusCode, 404);
+  const root = await app.inject({ method: 'GET', url: '/', headers: { host: 'api.onrender.com', 'x-forwarded-host': 'apus.labzy.co.in' } });
+  assert.equal(root.statusCode, 200);
+  await app.close();
+});
+
+test('with ADMIN_HOST: path variants of /admin are 404 on other hosts', async () => {
+  const app = await build('apus.labzy.co.in');
+  for (const url of ['/%61dmin', '//admin', '/ADMIN', '/admin/', '/admin?x=1', '/%2Fadmin', '/admin%2Fresources/x', '///Admin//resources/x']) {
+    assert.equal((await get(app, url, 'svc.onrender.com')).statusCode, 404, url);
+  }
+  assert.equal((await get(app, '/%zzadmin', 'svc.onrender.com')).statusCode, 400); // Fastify rejects malformed URLs itself
+  assert.equal((await get(app, '/api/ping', 'svc.onrender.com')).statusCode, 200);
+  assert.equal((await get(app, '/administrator', 'svc.onrender.com')).statusCode, 200);
   await app.close();
 });
 
