@@ -13,7 +13,7 @@ import { invalidatePlatformSettingsCache } from '../services/platformSettingsSer
 import { computePricing } from '../services/_shared/pricing.js';
 import { istWeekBounds } from '../services/_shared/dues.js';
 import {
-  buildUpiLink, closeWeekForLab, runWeeklyStatements, getStatementLines, renderStatementPdf, statementSummary,
+  buildUpiLink, closeWeekForLab, runWeeklyStatements, getStatementLines, renderStatementPdf, statementSummary, generateStatementPdf,
 } from '../services/statementService.js';
 import { runWeeklyStatementJob } from '../scheduler/jobs/weeklyStatementJob.js';
 import { storage } from '../integrations/storage/storage.js';
@@ -329,7 +329,7 @@ test('PDF is a "Statement of dues" stored at a storage path (not a public URL)',
   await entry({ booking: await makeBooking() });
   const s = await closeWeekForLab({ lab, periodStart: W1.start, periodEnd: W1.end, log: quietLog() });
   assert.equal(uploads.length, 1);
-  assert.equal(s.pdfUri, `statements/${lab._id}/${s._id}.pdf`);
+  assert.match(s.pdfUri, new RegExp(`^statements/${lab._id}/${s._id}-[a-f0-9]{24}\\.pdf$`));
   assert.equal(uploads[0].path, s.pdfUri);
   assert.equal(uploads[0].buf.subarray(0, 4).toString(), '%PDF');
   assert.equal((await Statement.findById(s._id)).pdfUri, s.pdfUri);
@@ -343,6 +343,30 @@ test('renderStatementPdf titles the document "Statement of dues", never "Tax inv
   assert.match(raw, /\/Title \d+ 0 R/);         // info Title is an indirect string object…
   assert.match(raw, /\(Statement of dues\)/);    // …whose value is "Statement of dues"
   assert.ok(!/Tax invoice/i.test(raw));
+});
+
+test('concurrent statement PDF generation keeps one upload and returns its key to both callers', async (t) => {
+  await entry({ booking: await makeBooking() });
+  const log = quietLog();
+  const statement = await closeWeekForLab({ lab, periodStart: W1.start, periodEnd: W1.end, log });
+  const uploads = [];
+  let completeUploads;
+  const bothUploaded = new Promise((resolve) => { completeUploads = resolve; });
+  t.mock.method(storage, 'uploadBuffer', async (_buffer, key) => {
+    uploads.push(key);
+    if (uploads.length === 2) completeUploads();
+    await bothUploaded;
+  });
+  const deleted = t.mock.method(storage, 'deleteFile', async () => {});
+  const results = await Promise.all([
+    generateStatementPdf({ statement, lab, log }),
+    generateStatementPdf({ statement, lab, log }),
+  ]);
+  const saved = await Statement.findById(statement._id);
+  assert.equal(new Set(uploads).size, 2);
+  assert.ok(uploads.includes(saved.pdfUri));
+  assert.deepEqual(results, [saved.pdfUri, saved.pdfUri]);
+  assert.deepEqual(deleted.mock.calls.map(({ arguments: [key] }) => key), uploads.filter((key) => key !== saved.pdfUri));
 });
 
 test('PDF upload failure never blocks the statement', async (t) => {

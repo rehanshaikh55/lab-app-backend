@@ -25,7 +25,7 @@ test('multipart uploads still reach the route when AdminJS is mounted', async ()
   const payload = Buffer.concat([
     Buffer.from(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="note"\r\n\r\nDr. Rao\r\n`),
     Buffer.from(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="rx.png"\r\nContent-Type: image/png\r\n\r\n`),
-    Buffer.from('png-bytes'), Buffer.from('\r\n'),
+    Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('\r\n'),
     Buffer.from(`--${BOUNDARY}--\r\n`),
   ]);
   const res = await app.inject({

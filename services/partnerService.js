@@ -4,6 +4,8 @@ import BookingEvent from '../models/bookingEvent.js';
 import User from '../models/user.js';
 import LabAssistant from '../models/labAssistant.js';
 import { storage } from '../integrations/storage/storage.js';
+import { matchesSignature } from '../integrations/storage/fileSignature.js';
+import { MAX_FILE_SIZE_BYTES } from '../config/env.js';
 import Report from '../models/report.js';
 import mongoose from 'mongoose';
 import { Errors, DomainError } from '../common/errors.js';
@@ -18,7 +20,6 @@ import { releaseSlot } from './slotCapacityService.js';
 import { linkReport as linkReportDoc, isBookingReportUri } from './reportService.js';
 import { notifyBookingStatus } from './notificationService.js';
 
-const MAX_REPORT_SIZE = 10 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const actorTypeOf = (user) => ((user.roles || []).includes('LAB_OWNER') ? 'LAB_OWNER' : 'LAB_RECEPTIONIST');
@@ -204,10 +205,12 @@ export const uploadReportFile = async ({ user, labId, fileData }) => {
   await getPartnerLab({ user, labId });
   if (!fileData) throw Errors.VALIDATION_ERROR('No file uploaded');
   if (fileData.mimetype !== 'application/pdf') throw Errors.INVALID_FILE_TYPE();
-  const buffer = await readUploadBuffer(fileData, MAX_REPORT_SIZE);
+  const buffer = await readUploadBuffer(fileData, MAX_FILE_SIZE_BYTES);
+  if (!matchesSignature(buffer, 'application/pdf')) throw Errors.INVALID_FILE_TYPE();
   const checksum = crypto.createHash('sha256').update(buffer).digest('hex');
-  const bookingId = fileData.fields?.bookingId?.value || 'tmp';
-  const filePath = `reports/${bookingId}/${Date.now()}.pdf`;
+  const bookingId = fileData.fields?.bookingId?.value;
+  const folder = mongoose.isValidObjectId(bookingId) ? String(bookingId).toLowerCase() : 'tmp';
+  const filePath = `reports/${folder}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}.pdf`;
   await storage.uploadBuffer(buffer, filePath, 'application/pdf');
   return { uri: filePath, checksum };
 };
@@ -228,7 +231,7 @@ export const getReportUrl = async ({ user, labId, bookingId, reportId }) => {
   // Never sign a stored uri outside this booking's folder (legacy or tampered rows).
   if (!report || !isBookingReportUri(report.file?.uri, booking._id)) throw Errors.NOT_FOUND('Report', instance);
   const url = await storage.getSignedUrl(report.file.uri);
-  // The storage helper falls back to returning the raw path when signing fails; never hand that out.
+  // Storage returns null if signing fails.
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
     throw new DomainError('REPORT_UNAVAILABLE', 503, 'The report file is not available right now, please try again shortly', instance);
   }

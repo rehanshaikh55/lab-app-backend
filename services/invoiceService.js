@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
-import { storage } from '../integrations/storage/storage.js';
+import { Types } from 'mongoose';
+import { discardUpload, storage } from '../integrations/storage/storage.js';
 import Invoice from '../models/invoice.js';
 
 const nextInvoiceNumber = async () => {
@@ -8,12 +9,9 @@ const nextInvoiceNumber = async () => {
   return `LBZ-INV-${new Date().getFullYear()}-${String(lastN + 1).padStart(6, '0')}`;
 };
 
-// PDF render + storage upload is best-effort: the storage adapter (FirebaseStorageAdapter.uploadBuffer)
-// throws when Firebase isn't configured (the case in tests/dev — FIREBASE_SERVICE_ACCOUNT_PATH unset).
-// Never let that propagate — this is called from inside the payment webhook handler, and a storage
-// failure must not fail the webhook (Razorpay would retry-storm it). Matches the graceful-fallback
-// convention already used by storage.getSignedUrl().
-const renderAndUploadPdf = async ({ number, booking, lines, total }) => {
+// PDF rendering and R2 upload are best-effort.
+// Continue processing the payment webhook when PDF generation or upload fails.
+const renderAndUploadPdf = async ({ number, invoiceId, booking, lines, total }) => {
   try {
     const doc = new PDFDocument();
     const chunks = [];
@@ -27,7 +25,7 @@ const renderAndUploadPdf = async ({ number, booking, lines, total }) => {
       doc.on('end', resolve);
       doc.on('error', reject);
     });
-    const pdfPath = `invoices/${number}.pdf`;
+    const pdfPath = `invoices/${number}-${invoiceId}.pdf`;
     await storage.uploadBuffer(Buffer.concat(chunks), pdfPath, 'application/pdf');
     return pdfPath;
   } catch (err) {
@@ -38,12 +36,17 @@ const renderAndUploadPdf = async ({ number, booking, lines, total }) => {
 
 export const generateInvoice = async ({ user, booking, transaction, tests }) => {
   const number = await nextInvoiceNumber();
+  const invoiceId = new Types.ObjectId();
   const lines = (tests || []).map((t) => ({ description: t.name, amount: t.price, qty: 1 }));
   const subtotal = lines.reduce((s, l) => s + l.amount * l.qty, 0);
   const total = subtotal;
-  const pdfUri = await renderAndUploadPdf({ number, booking, lines, total });
+  const pdfUri = await renderAndUploadPdf({ number, invoiceId, booking, lines, total });
   return Invoice.create({
+    _id: invoiceId,
     user: user?._id || user, booking: booking._id, transaction: transaction._id,
     number, lines, subtotal, total, pdfUri,
+  }).catch(async (err) => {
+    if (pdfUri) await discardUpload(pdfUri);
+    throw err;
   });
 };

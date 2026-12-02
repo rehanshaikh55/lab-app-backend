@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import PDFDocument from 'pdfkit';
-import { storage } from '../integrations/storage/storage.js';
+import { discardUpload, storage } from '../integrations/storage/storage.js';
 import Booking from '../models/booking.js';
 import Lab from '../models/lab.js';
 import LedgerEntry from '../models/ledgerEntry.js';
@@ -187,12 +187,20 @@ export const renderStatementPdf = async ({ statement, lab, lines }) => {
 // Renders and stores the PDF; on any failure logs and returns null (statement stays valid, the
 // PDF can be regenerated later). Returns the storage path, never a public URL.
 export const generateStatementPdf = async ({ statement, lab, log = consoleLog }) => {
+  if (statement.pdfUri) return statement.pdfUri;
+  const path = `statements/${idOf(statement.lab)}/${statement._id}-${new mongoose.Types.ObjectId()}.pdf`;
   try {
     const buffer = await renderStatementPdf({ statement, lab, lines: await getStatementLines(statement._id) });
-    const path = `statements/${idOf(statement.lab)}/${statement._id}.pdf`;
     await storage.uploadBuffer(buffer, path, 'application/pdf');
-    await Statement.updateOne({ _id: statement._id }, { $set: { pdfUri: path } });
-    return path;
+    const result = await Statement.updateOne({ _id: statement._id, pdfUri: null }, { $set: { pdfUri: path } })
+      .catch(async (err) => {
+        await discardUpload(path);
+        throw err;
+      });
+    if (result.matchedCount) return path;
+    await discardUpload(path);
+    const saved = await Statement.findById(statement._id).select('pdfUri').lean();
+    return saved?.pdfUri ?? null;
   } catch (err) {
     log.error(`statement ${statement._id}: PDF generation/upload failed, pdfUri left null: ${err.message}`);
     return null;

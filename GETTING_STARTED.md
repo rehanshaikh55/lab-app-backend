@@ -42,9 +42,13 @@ EMAIL_PASS=your-gmail-app-password
 # Frontend URL (CORS in production + password-reset links)
 FRONTEND_URL=http://localhost:5173
 
-# Firebase Storage (file uploads / push notifications)
+# Firebase push notifications
 FIREBASE_SERVICE_ACCOUNT_PATH=./firebase-service-account.json
-FIREBASE_STORAGE_BUCKET=your-bucket.appspot.com
+
+# Cloudflare R2 file uploads (see docs/STORAGE_R2.md)
+R2_ACCOUNT_ID=
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
 
 # Optional
 GOOGLE_MAPS_API_KEY=

@@ -28,7 +28,7 @@ export const linkReport = async ({ booking, uri, checksum, testId, parameters })
   const report = await Report.create({
     booking: booking._id,
     test: testId || booking.tests[0],
-    file: { uri, storageProvider: 'FIREBASE', checksum },
+    file: { uri, storageProvider: 'R2', checksum },
     parameters: parameters || [],
     issuedAt: new Date(),
     isAccessible: true,
@@ -70,7 +70,7 @@ export const replaceReport = async ({ user, labId, oldReportId, uri, checksum, p
   const fresh = await Report.create({
     booking: old.booking._id,
     test: old.test,
-    file: { uri, storageProvider: 'FIREBASE', checksum },
+    file: { uri, storageProvider: 'R2', checksum },
     parameters: parameters || [],
     issuedAt: new Date(),
     isAccessible: true,

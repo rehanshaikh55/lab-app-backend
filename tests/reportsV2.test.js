@@ -7,6 +7,8 @@ import Lab from '../models/lab.js';
 import Test from '../models/test.js';
 import Booking from '../models/booking.js';
 import Report from '../models/report.js';
+import { storage } from '../integrations/storage/storage.js';
+import { createR2Storage, r2ConfigFromEnv } from '../integrations/storage/r2.js';
 
 let app, token, ownerToken, otherOwnerToken, lab, testA, testB, customer;
 
@@ -65,6 +67,7 @@ test('linking a report for one of two tests keeps booking PROCESSING; linking th
   let reloaded = await Booking.findById(booking._id);
   assert.equal(reloaded.status, 'PROCESSING');
   assert.equal(reloaded.reports.length, 1);
+  assert.equal((await Report.findById(reloaded.reports[0].report)).file.storageProvider, 'R2');
 
   const second = await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
@@ -187,7 +190,11 @@ test('GET /partner/tat-board returns only PROCESSING bookings for the requesting
   assert.ok('overdue' in items[0]);
 });
 
-test('GET /bookings/:id/report returns { reports: [...] }, excluding reports marked inaccessible by a replace', async () => {
+test('GET /bookings/:id/report returns { reports: [...] }, excluding reports marked inaccessible by a replace', async (t) => {
+  const r2 = createR2Storage(r2ConfigFromEnv({
+    R2_ACCOUNT_ID: 'test', R2_ACCESS_KEY_ID: 'test', R2_SECRET_ACCESS_KEY: 'test',
+  }));
+  t.mock.method(storage, 'getSignedUrl', r2.sign);
   const booking = await makeProcessingBooking();
   const linkA = await app.inject({
     method: 'POST', url: `/api/partner/bookings/${booking._id}/report`,
@@ -220,7 +227,9 @@ test('GET /bookings/:id/report returns { reports: [...] }, excluding reports mar
   });
   assert.equal(after2.statusCode, 200);
   assert.equal(after2.json().reports.length, 2);
-  assert.ok(after2.json().reports.every((r) => r.signedUrl));
+  const urls = after2.json().reports.map((r) => new URL(r.signedUrl));
+  assert.deepEqual(urls.map(({ pathname }) => pathname.split('/').at(-1)).sort(), ['a-fixed.pdf', 'b.pdf']);
+  assert.ok(urls.every((url) => url.searchParams.get('X-Amz-Expires') === '300'));
 });
 
 test('linking or replacing a report refuses a uri outside reports/<this booking>/ (400)', async () => {

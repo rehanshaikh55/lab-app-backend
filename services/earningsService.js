@@ -191,7 +191,7 @@ export const getStatementPdfUrl = async ({ user, labId, id }) => {
   const unavailable = () => new DomainError('PDF_UNAVAILABLE', 503, 'The statement PDF could not be prepared, please try again shortly');
   if (!path) throw unavailable();
   const url = await storage.getSignedUrl(path);
-  // The storage helper falls back to returning the raw path when signing fails; never hand that out.
+  // Storage returns null if signing fails.
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) throw unavailable();
   return url;
 };

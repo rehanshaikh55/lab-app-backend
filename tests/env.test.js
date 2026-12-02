@@ -1,6 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertRequiredEnv } from '../config/env.js';
+import * as envConfig from '../config/env.js';
+const { assertRequiredEnv } = envConfig;
+
+test('checkStorageEnv reports missing credentials and accepts either endpoint source', () => {
+  assert.deepEqual(envConfig.checkStorageEnv({}), [
+    'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_ACCOUNT_ID or R2_ENDPOINT',
+  ]);
+  const credentials = { R2_ACCESS_KEY_ID: 'key', R2_SECRET_ACCESS_KEY: 'secret' };
+  assert.deepEqual(envConfig.checkStorageEnv({ ...credentials, R2_ACCOUNT_ID: 'account' }), []);
+  assert.deepEqual(envConfig.checkStorageEnv({ ...credentials, R2_ENDPOINT: 'https://example.test' }), []);
+});
 
 test('assertRequiredEnv throws when a required var is missing', () => {
   const saved = process.env.MONGO_URI;

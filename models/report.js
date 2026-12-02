@@ -13,8 +13,8 @@ const reportSchema = new mongoose.Schema({
   booking: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', required: true },
   test:    { type: mongoose.Schema.Types.ObjectId, ref: 'Test' },
   file: {
-    uri:             { type: String, required: true }, // Firebase Storage path
-    storageProvider: { type: String, enum: ['FIREBASE', 'S3', 'LOCAL'], default: 'FIREBASE' },
+    uri:             { type: String, required: true }, // Object key
+    storageProvider: { type: String, enum: ['FIREBASE', 'S3', 'LOCAL', 'R2'], default: 'R2' },
     checksum:        { type: String }, // sha256
   },
   parameters:     [parameterSchema],

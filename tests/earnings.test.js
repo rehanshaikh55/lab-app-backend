@@ -230,9 +230,11 @@ test('pdf: JSON url, 302 otherwise, regenerates when pdfUri is null', async () =
   try {
     const json = await call('GET', `/api/partner/statements/${s._id}/pdf`, ownerToken, { labId: labA._id, accept: 'application/json' });
     assert.equal(json.statusCode, 200);
-    assert.equal(json.json().url, `https://signed.example/statements/${labA._id}/${s._id}.pdf?sig=1`);
     assert.equal(uploaded.length, 1, 'regenerated once');
-    assert.equal((await Statement.findById(s._id)).pdfUri, `statements/${labA._id}/${s._id}.pdf`);
+    const [{ path }] = uploaded;
+    assert.match(path, new RegExp(`^statements/${labA._id}/${s._id}-[a-f0-9]{24}\\.pdf$`));
+    assert.equal(json.json().url, `https://signed.example/${path}?sig=1`);
+    assert.equal((await Statement.findById(s._id)).pdfUri, path);
     const redirect = await call('GET', `/api/partner/statements/${s._id}/pdf`, ownerToken, { labId: labA._id, accept: 'text/html' });
     assert.equal(redirect.statusCode, 302);
     assert.equal(redirect.headers.location, json.json().url);

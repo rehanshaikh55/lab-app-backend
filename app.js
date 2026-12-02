@@ -6,7 +6,7 @@ import websocket from '@fastify/websocket';
 import { connectDB } from "./config/connect.js";
 import { PORT, NODE_ENV, CORS_ORIGINS, ADMIN_HOST } from "./config/env.js";
 import { registerAdminHost } from "./common/adminHost.js";
-import { assertRequiredEnv } from "./config/env.js";
+import { assertRequiredEnv, checkStorageEnv } from "./config/env.js";
 import { admin, buildAdminRouter } from "./config/setup.js";
 import { registerRoutes } from "./routes/index.js";
 import { initScheduler } from "./scheduler/index.js";
@@ -76,6 +76,8 @@ export const buildApp = async ({ withAdmin = true } = {}) => {
 
 export const start = async () => {
   assertRequiredEnv();
+  const missingStorage = checkStorageEnv();
+  if (missingStorage.length) console.error('File storage not configured: missing ' + missingStorage.join(', '));
   await connectDB(process.env.MONGO_URI);
   const app = await buildApp();
   initScheduler(app);

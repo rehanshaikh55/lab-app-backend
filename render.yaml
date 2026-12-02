@@ -64,11 +64,31 @@ services:
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
 
-      # Firebase: upload the service-account JSON as a Secret File named
+      # Firebase push notifications: upload the service-account JSON as a Secret File named
       # firebase-service-account.json (Environment -> Secret Files).
       - key: FIREBASE_SERVICE_ACCOUNT_PATH
         value: /etc/secrets/firebase-service-account.json
-      - key: FIREBASE_STORAGE_BUCKET
-        sync: false
       - key: FCM_ENABLED
         value: "true"
+
+      # Private Cloudflare R2 bucket. The endpoint is derived from the account ID.
+      - key: STORAGE_PROVIDER
+        value: r2
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        value: labzy-storage
+      - key: R2_REGION
+        value: auto
+      - key: R2_SIGNED_URL_EXPIRY
+        value: "300"
+      - key: MAX_FILE_SIZE_MB
+        value: "10"
+      - key: STORAGE_WARN_MB
+        value: "8192"
+      - key: STORAGE_QUOTA_MB
+        value: "9216"

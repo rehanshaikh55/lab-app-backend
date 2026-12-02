@@ -187,6 +187,22 @@ test('KYC upload stores a storage path with status PENDING', async () => {
   assert.equal(uploadMock.mock.calls[0].arguments[2], 'image/png');
 });
 
+test('KYC upload discards the object if the lab enters review during upload', async () => {
+  const lab = await createDraft();
+  uploadMock.mock.mockImplementationOnce(async (_buffer, key) => {
+    await Lab.updateOne({ _id: lab._id }, { onboardingStatus: 'SUBMITTED' });
+    return key;
+  });
+  const deleted = mock.method(storage, 'deleteFile', async () => {});
+  const res = await uploadKyc(lab._id, multipart({
+    type: 'PAN', file: { name: 'pan.pdf', type: 'application/pdf', data: PDF },
+  }));
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body, /LAB_UNDER_REVIEW/);
+  assert.equal(deleted.mock.callCount(), 1);
+  assert.equal(deleted.mock.calls[0].arguments[0], uploadMock.mock.calls[0].arguments[1]);
+});
+
 test('KYC upload rejects an unknown type, a disallowed file, and a missing file with 400', async () => {
   const lab = await createDraft();
   const badType = await uploadKyc(lab._id, multipart({ type: 'SELFIE', file: { name: 'a.pdf', type: 'application/pdf', data: PDF } }));

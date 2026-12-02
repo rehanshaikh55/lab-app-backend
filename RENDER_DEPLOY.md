@@ -24,12 +24,12 @@ Stack: one Render web service (Node) + MongoDB Atlas. No Redis, no SQL, no Docke
    | `EMAIL_USER`, `EMAIL_PASS` | Mail account used for OTP emails |
    | `GOOGLE_MAPS_API_KEY` | Maps key |
    | `RAZORPAY_*` | Live or test keys; leave blank to run payments in stub mode |
-   | `FIREBASE_STORAGE_BUCKET` | e.g. `your-project.appspot.com` |
+   | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Account ID and bucket-scoped [Cloudflare R2 credentials](docs/STORAGE_R2.md) |
 
    `JWT_SECRET`, `JWT_REFRESH_SECRET` and `COOKIE_PASSWORD` are generated automatically.
    **Don't regenerate them later**: changing JWT secrets logs every user out.
 
-4. **Firebase key**: service → **Environment → Secret Files → Add**, filename
+4. For **Firebase push notifications**, go to **Environment → Secret Files → Add** and name the file
    `firebase-service-account.json`, paste the JSON. It is mounted at
    `/etc/secrets/firebase-service-account.json`, which `FIREBASE_SERVICE_ACCOUNT_PATH` already points to.
 5. Click **Apply**. The first build takes a few minutes.

@@ -5,7 +5,9 @@ import Test from '../models/test.js';
 import LabChangeLog from '../models/labChangeLog.js';
 import { notifyAdmins } from './notificationService.js';
 import { Errors } from '../common/errors.js';
-import { storage } from '../integrations/storage/storage.js';
+import { discardUpload, storage } from '../integrations/storage/storage.js';
+import { matchesSignature } from '../integrations/storage/fileSignature.js';
+import { MAX_FILE_SIZE_MB, MAX_FILE_SIZE_BYTES } from '../config/env.js';
 import { readUploadBuffer } from './_shared/readUpload.js';
 
 const isOwner = (user) => (user.roles || []).includes('LAB_OWNER');
@@ -59,7 +61,6 @@ export const listOwnerLabs = async (user) =>
 
 export const KYC_TYPES = ['LAB_LICENCE', 'NABL', 'OWNER_ID', 'PAN', 'OTHER'];
 export const UPI_PATTERN = '^[\\w.\\-]{2,256}@[a-zA-Z]{2,64}$';
-const MAX_KYC_SIZE = 10 * 1024 * 1024;
 const MAX_KYC_DOCUMENTS = 20;
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 
@@ -208,10 +209,10 @@ export const updateLabPayment = async ({ user, labId, upiId, upiName }) => editL
 // The declared MIME type must be one of these AND the bytes must start with the matching
 // signature, so a file is refused if the client mislabels its content type.
 const KYC_FILE_TYPES = {
-  'application/pdf': { ext: 'pdf', magic: [0x25, 0x50, 0x44, 0x46] }, // %PDF
-  'image/jpeg':      { ext: 'jpg', magic: [0xff, 0xd8, 0xff] },
-  'image/jpg':       { ext: 'jpg', magic: [0xff, 0xd8, 0xff] },
-  'image/png':       { ext: 'png', magic: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
+  'application/pdf': 'pdf',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
 };
 const BAD_FILE = 'KYC documents must be a PDF, JPEG or PNG file';
 
@@ -222,22 +223,22 @@ export const uploadKycDocument = async ({ user, labId, fileData }) => {
   if (!KYC_TYPES.includes(type)) {
     throw Errors.VALIDATION_ERROR(`Send a "type" field before the file, one of: ${KYC_TYPES.join(', ')}`);
   }
-  const kind = KYC_FILE_TYPES[fileData.mimetype];
-  if (!kind) throw Errors.VALIDATION_ERROR(BAD_FILE);
+  if (!Object.hasOwn(KYC_FILE_TYPES, fileData.mimetype)) throw Errors.VALIDATION_ERROR(BAD_FILE);
+  const ext = KYC_FILE_TYPES[fileData.mimetype];
 
   let buffer;
   try {
-    buffer = await readUploadBuffer(fileData, MAX_KYC_SIZE);
+    buffer = await readUploadBuffer(fileData, MAX_FILE_SIZE_BYTES);
   } catch (err) {
-    if (err?.code === 'FILE_TOO_LARGE') throw Errors.VALIDATION_ERROR('KYC documents must be 10 MB or smaller');
+    if (err?.code === 'FILE_TOO_LARGE') throw Errors.VALIDATION_ERROR(`KYC documents must be ${MAX_FILE_SIZE_MB} MB or smaller`);
     throw err;
   }
-  if (buffer.length < kind.magic.length || !kind.magic.every((b, i) => buffer[i] === b)) {
+  if (!matchesSignature(buffer, fileData.mimetype)) {
     throw Errors.VALIDATION_ERROR(`${BAD_FILE}; the file content does not match its type`);
   }
 
   // A storage path, not a public URL: documents are only ever served via short-lived signed URLs.
-  const uri = `kyc/${lab._id}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${kind.ext}`;
+  const uri = `kyc/${lab._id}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
   await storage.uploadBuffer(buffer, uri, fileData.mimetype === 'image/jpg' ? 'image/jpeg' : fileData.mimetype);
 
   // Re-checks "not under review" atomically: a submit may have landed during the upload.
@@ -249,8 +250,12 @@ export const uploadKycDocument = async ({ user, labId, fileData }) => {
     },
     { $push: { 'kyc.documents': { type, uri, status: 'PENDING' } } },
     { new: true },
-  );
+  ).catch(async (err) => {
+    await discardUpload(uri);
+    throw err;
+  });
   if (!updated) {
+    await discardUpload(uri);
     const now = await Lab.findById(lab._id).select('onboardingStatus').lean();
     if (now?.onboardingStatus === 'SUBMITTED') throw Errors.LAB_UNDER_REVIEW();
     throw Errors.CONFLICT(`A lab can hold at most ${MAX_KYC_DOCUMENTS} KYC documents`);

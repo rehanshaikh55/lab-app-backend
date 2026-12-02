@@ -17,6 +17,8 @@
     "@adminjs/fastify": "^4.2.0",
     "@adminjs/mongoose": "^4.1.0",
     "@adminjs/themes": "^1.0.1",
+    "@aws-sdk/client-s3": "^3.1183.0",
+    "@aws-sdk/s3-request-presigner": "^3.1183.0",
     "@fastify/cors": "^11.2.0",
     "@fastify/multipart": "^9.4.0",
     "@fastify/rate-limit": "^10.3.0",
