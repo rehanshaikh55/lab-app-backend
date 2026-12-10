@@ -8,6 +8,10 @@ import  Lab  from '../models/lab.js';
 import  Test  from '../models/test.js';
 import  Booking  from '../models/booking.js';
 import Lead from '../models/lead.js';
+import HealthPackage from '../models/healthPackage.js';
+import Subscription from '../models/subscription.js';
+import LabAssistant from '../models/labAssistant.js';
+import Report from '../models/report.js';
 import BlogPost from '../models/blogPost.js';
 import { blogAdminOptions } from '../services/blogPublishing.js';
 
@@ -25,6 +29,14 @@ import { authenticate, COOKIE_PASSWORD, createSessionStore } from './config.js';
 import { dark, light } from '@adminjs/themes';
 
 AdminJS.registerAdapter(AdminJSMongoose);
+
+// Booking references these models. AdminJS throws when a list populates a reference to an
+// unregistered resource, so they are registered read-only.
+const READ_ONLY = { isAccessible: false, isVisible: false };
+const relatedOptions = {
+  navigation: { name: 'Related records', icon: 'Link' },
+  actions: { new: READ_ONLY, edit: READ_ONLY, delete: READ_ONLY, bulkDelete: READ_ONLY },
+};
 
 export const admin = new AdminJS({
   componentLoader: adminComponentLoader,
@@ -61,6 +73,7 @@ export const admin = new AdminJS({
       }
     },
     { resource: Booking, options: bookingOptions() },
+    ...[HealthPackage, Subscription, LabAssistant, Report].map((resource) => ({ resource, options: relatedOptions })),
     {
       resource: Lead,
       options: {
