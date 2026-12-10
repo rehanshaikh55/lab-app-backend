@@ -19,6 +19,7 @@ import DuesOverview, { ensureDuesOverviewView } from '../models/duesOverview.js'
 import {
   labOptions, bookingOptions, statementOptions, platformSettingsOptions, ledgerEntryOptions, labChangeLogOptions, duesOverviewOptions,
 } from './adminFinanceResources.js';
+import { adminComponentLoader, registerLabDocumentRoute } from './adminLabReview.js';
 
 import { authenticate, COOKIE_PASSWORD, createSessionStore } from './config.js';
 import { dark, light } from '@adminjs/themes';
@@ -26,6 +27,11 @@ import { dark, light } from '@adminjs/themes';
 AdminJS.registerAdapter(AdminJSMongoose);
 
 export const admin = new AdminJS({
+  componentLoader: adminComponentLoader,
+  locale: {
+    language: 'en',
+    translations: { en: { actions: { reviewOnboarding: 'Review onboarding' } } },
+  },
   resources: [
     { resource: BlogPost, options: blogAdminOptions },
     {
@@ -51,7 +57,7 @@ export const admin = new AdminJS({
     {
       resource: Test,
       options: {
-        listProperties: ['name', 'price', ], 
+        listProperties: ['name', 'lab', 'price', 'isActive'],
       }
     },
     { resource: Booking, options: bookingOptions() },
@@ -86,6 +92,9 @@ export const admin = new AdminJS({
 });
 
 export const buildAdminRouter= async(app)=>{
+  if ((process.env.NODE_ENV || 'development') === 'development') {
+    await admin.watch();
+  }
   const store = createSessionStore();
   // The session store holds its own MongoClient; close it with the app so shutdown completes.
   app.addHook('onClose', async () => { await store?.client?.close(); });
@@ -114,6 +123,7 @@ export const buildAdminRouter= async(app)=>{
           }
       }
     )
+    registerLabDocumentRoute(app, admin);
   } catch (error) {
     console.log("AdminJS router initialization skipped due to error:", error?.message || error);
   }

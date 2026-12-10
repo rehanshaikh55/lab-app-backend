@@ -76,8 +76,8 @@ export const buildApp = async ({ withAdmin = true } = {}) => {
 
 export const start = async () => {
   assertRequiredEnv();
-  const missingStorage = checkStorageEnv();
-  if (missingStorage.length) console.error('File storage not configured: missing ' + missingStorage.join(', '));
+  const storageIssues = checkStorageEnv();
+  if (storageIssues.length) console.error(`File storage configuration error: ${storageIssues.join(', ')}`);
   await connectDB(process.env.MONGO_URI);
   const app = await buildApp();
   initScheduler(app);

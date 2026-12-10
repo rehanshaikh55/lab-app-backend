@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PutObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
-import { assertSafeKey, createR2Storage, missingR2Config, r2ConfigFromEnv } from '../integrations/storage/r2.js';
+import { assertSafeKey, createR2Storage, r2ConfigFromEnv } from '../integrations/storage/r2.js';
 import { matchesSignature } from '../integrations/storage/fileSignature.js';
 import { __setStorageBackend, storage } from '../integrations/storage/storage.js';
 import StorageUsage from '../models/storageUsage.js';
@@ -26,7 +26,6 @@ test('R2 settings derive the endpoint and bound expiry', () => {
   assert.equal(config.signedUrlExpiry, 300);
   assert.equal(r2ConfigFromEnv({ R2_SIGNED_URL_EXPIRY: '0' }).signedUrlExpiry, 30);
   assert.equal(r2ConfigFromEnv({ R2_SIGNED_URL_EXPIRY: '9999' }).signedUrlExpiry, 3600);
-  assert.deepEqual(missingR2Config(config), ['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY']);
 });
 
 test('R2 writes private objects, handles missing metadata, and signs cache-controlled URLs', async () => {
@@ -71,6 +70,30 @@ test('missing R2 credentials cause an upload to return 503', async (t) => {
     t.after(() => { if (previous !== undefined) process.env[variable] = previous; });
   }
   await assert.rejects(storage.uploadBuffer(Buffer.from('%PDF'), key), { statusCode: 503 });
+});
+
+test('a malformed R2 Access Key ID returns 503 before reserving upload quota', async (t) => {
+  for (const [name, value] of Object.entries({
+    STORAGE_PROVIDER: 'r2',
+    R2_ENDPOINT: 'https://example.test',
+    R2_ACCESS_KEY_ID: 'a'.repeat(53),
+    R2_SECRET_ACCESS_KEY: 'secret',
+  })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  const reserve = t.mock.method(StorageUsage, 'updateOne', async () => {
+    throw new Error('An invalid credential should be caught before reserving quota');
+  });
+  await assert.rejects(storage.uploadBuffer(Buffer.from('%PDF'), key), {
+    code: 'SERVICE_UNAVAILABLE',
+    statusCode: 503,
+  });
+  assert.equal(reserve.mock.callCount(), 0);
 });
 
 test('storage accounts for writes and deletes and rolls back failed puts', async (t) => {

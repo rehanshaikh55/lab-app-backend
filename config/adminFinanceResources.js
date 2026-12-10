@@ -4,14 +4,14 @@ import * as adminFinanceService from '../services/adminFinanceService.js';
 import { invalidatePlatformSettingsCache } from '../services/platformSettingsService.js';
 import { recomputeLabDues } from '../services/statementService.js';
 import { DomainError } from '../common/errors.js';
+import { reviewOnboardingAction } from './adminLabReview.js';
 
 // AdminJS resource options for onboarding approval, dues confirmation, platform settings and the
 // money ledger. Every custom action is a thin wrapper over a tested service in
 // services/adminFinanceService.js; the services do the work and the validation.
 //
-// No custom React components are used (AdminJS bundles those at boot): the "note" for Reject is
-// read from the record's `kyc.reviewNote` (edit the lab, type the note, save, then Reject), the
-// Waive note is generated from the admin's email, and Confirm payment confirms the amount the owner
+// Reject uses the `kyc.reviewNote` saved on the lab's edit page.
+// Waive uses the admin's email, and Confirm payment confirms the amount the owner
 // reported (`pendingPayment.amount`).
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -45,6 +45,7 @@ const runAction = async ({ context, request, currentAdmin }, fn, success) => {
 
 // `services` is injectable so tests can assert which service each action calls.
 export const buildLabActions = (services = adminFinanceService) => ({
+  reviewOnboarding: reviewOnboardingAction,
   approve: {
     actionType: 'record',
     icon: 'CheckCircle',
@@ -140,6 +141,7 @@ export const labOptions = (services) => ({
     onboardingStatus: { isDisabled: { edit: true } },
     bookingsPausedForDues: { isDisabled: { edit: true } },
     commissionRate: { description: 'Fraction, e.g. 0.15 = 15%. Empty = platform default.' },
+    'kyc.documents': { isVisible: false },
     'kyc.reviewNote': { description: 'Rejection note shown to the owner. Save it here, then use the Reject action.' },
   },
   actions: buildLabActions(services),

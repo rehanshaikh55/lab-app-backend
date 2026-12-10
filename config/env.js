@@ -1,4 +1,4 @@
-import { missingR2Config, r2ConfigFromEnv } from '../integrations/storage/r2.js';
+import { r2ConfigFromEnv, r2ConfigIssues } from '../integrations/storage/r2.js';
 
 export const PORT = parseInt(process.env.PORT) || 3000;
 export const NODE_ENV = process.env.NODE_ENV || 'development';
@@ -30,7 +30,7 @@ const REQUIRED_ENV = ['JWT_SECRET', 'MONGO_URI', 'COOKIE_PASSWORD'];
 
 export const checkStorageEnv = (env = process.env) =>
   (env.STORAGE_PROVIDER || 'r2').trim().toLowerCase() === 'r2'
-    ? missingR2Config(r2ConfigFromEnv(env))
+    ? r2ConfigIssues(r2ConfigFromEnv(env))
     : [];
 
 export const assertRequiredEnv = () => {

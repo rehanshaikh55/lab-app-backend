@@ -27,10 +27,17 @@ export const r2ConfigFromEnv = (env = process.env) => {
   };
 };
 
-export const missingR2Config = (config) =>
-  ['accessKeyId', 'secretAccessKey', 'endpoint']
-    .filter((k) => !config[k])
-    .map((k) => ({ accessKeyId: 'R2_ACCESS_KEY_ID', secretAccessKey: 'R2_SECRET_ACCESS_KEY', endpoint: 'R2_ACCOUNT_ID or R2_ENDPOINT' }[k]));
+export const r2ConfigIssues = ({ accessKeyId, secretAccessKey, endpoint }) => {
+  const issues = [];
+  if (!accessKeyId) {
+    issues.push('R2_ACCESS_KEY_ID is missing');
+  } else if (accessKeyId.length !== 32) {
+    issues.push('R2_ACCESS_KEY_ID must be the 32-character S3 Access Key ID from Cloudflare R2');
+  }
+  if (!secretAccessKey) issues.push('R2_SECRET_ACCESS_KEY is missing');
+  if (!endpoint) issues.push('R2_ACCOUNT_ID or R2_ENDPOINT is missing');
+  return issues;
+};
 
 // Thin S3-compatible client for a private Cloudflare R2 bucket. `client` is injectable for tests.
 export const createR2Storage = (config, client) => {

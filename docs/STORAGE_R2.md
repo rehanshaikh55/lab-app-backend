@@ -6,7 +6,7 @@ Labzy stores KYC documents, prescriptions, test reports, invoices, and statement
 
 1. In Cloudflare **R2 Object Storage**, create `labzy-storage` with Automatic location and the Standard storage class. Leave the public development URL disabled and leave custom domains empty. [Cloudflare bucket setup](https://developers.cloudflare.com/r2/buckets/create-buckets/)
 2. In **Account Details**, open **Manage** next to **API Tokens**. Create an account API token with **Object Read & Write** scoped to `labzy-storage`. Copy the Account ID, Access Key ID, and Secret Access Key. [Cloudflare R2 authentication](https://developers.cloudflare.com/r2/api/tokens/)
-3. In the Labzy backend service on Render, open **Environment** and set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY` before deploying. For local development, use the same variables in an untracked `.env`.
+3. In the Labzy backend service on Render, open **Environment**. Set `R2_ACCOUNT_ID` to the Cloudflare account ID, `R2_ACCESS_KEY_ID` to the 32-character S3 **Access Key ID**, and `R2_SECRET_ACCESS_KEY` to the **Secret Access Key** from the same R2 key pair. Save the changes and redeploy. For local development, use the same variables in an untracked `.env`.
 
 ## Settings
 
@@ -37,4 +37,4 @@ The warning and quota apply to usage recorded by Labzy in MongoDB. R2 bills inde
 
 The implementation plan records that production Firebase Storage was never configured and production uploads failed. This cutover leaves local Firebase files in place.
 
-After deployment, verify `/health`, upload a synthetic PDF or image through an authenticated app flow, and open the resulting signed URL as an authorized user. If startup logs list missing R2 variables, set those values in Render. File uploads return 503 while R2 is unavailable due to missing configuration, and the backend continues to serve other features.
+After deployment, verify `/health`, upload a synthetic PDF or image through an authenticated app flow, and open the resulting signed URL as an authorized user. Startup logs identify missing R2 settings and Access Key IDs of the wrong length. Uploads return HTTP 503 for those configuration errors while the backend continues to serve other features.

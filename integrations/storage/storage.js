@@ -1,6 +1,6 @@
 import { Errors } from '../../common/errors.js';
 import StorageUsage from '../../models/storageUsage.js';
-import { createR2Storage, r2ConfigFromEnv, missingR2Config } from './r2.js';
+import { createR2Storage, r2ConfigFromEnv, r2ConfigIssues } from './r2.js';
 
 // Every file in Labzy (KYC documents, prescriptions, test reports, invoices, statements) goes
 // through this object. Services keep storing the returned object key in MongoDB and ask for a
@@ -16,9 +16,9 @@ const getBackend = () => {
   const provider = (process.env.STORAGE_PROVIDER || 'r2').trim().toLowerCase();
   if (provider !== 'r2') throw Errors.SERVICE_UNAVAILABLE('File storage is not available right now. Please try again later.');
   const config = r2ConfigFromEnv();
-  const missing = missingR2Config(config);
-  if (missing.length) {
-    console.error(`File storage is not configured: set ${missing.join(', ')}`);
+  const issues = r2ConfigIssues(config);
+  if (issues.length) {
+    console.error(`File storage configuration error: ${issues.join(', ')}`);
     throw Errors.SERVICE_UNAVAILABLE('File storage is not available right now. Please try again later.');
   }
   backend = createR2Storage(config);
