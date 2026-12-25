@@ -32,7 +32,8 @@ beforeEach(async () => {
   testDoc = await Test.create({ lab: lab._id, name:'CBC', price:300, isActive:true });
 });
 
-const makePendingBooking = async ({ createdAtOffsetMinutes, slotStart, scheduledDate = '2026-09-10' }) => {
+// Far enough ahead that the slot itself is not the deadline.
+const makePendingBooking = async ({ createdAtOffsetMinutes, slotStart, scheduledDate = '2036-09-10' }) => {
   await reserveSlot({ labId: lab._id, scheduledDate, slotStart, maxPerSlot: 1 });
   const booking = await Booking.create({
     user: user._id, lab: lab._id, tests: [testDoc._id],
@@ -83,6 +84,17 @@ test('leaves a PENDING booking younger than its SLA deadline untouched', async (
   const booking = await Booking.findById(id);
   assert.equal(booking.status, 'PENDING');
   assert.equal(await BookingEvent.countDocuments({ booking: id }), 0);
+});
+
+test('time the lab is closed does not count towards its response time', async () => {
+  const closed = { isClosed: true };
+  const open = { open: '09:00', close: '18:00', isClosed: false };
+  await Lab.findByIdAndUpdate(lab._id, { openingHours: { monday: open, tuesday: open, wednesday: open, thursday: open, friday: open, saturday: open, sunday: closed } });
+  const { id } = await makePendingBooking({ createdAtOffsetMinutes: 0, slotStart: '13:00' });
+  // Made Monday 11 pm IST.
+  await Booking.collection.updateOne({ _id: id }, { $set: { createdAt: new Date('2036-01-07T23:00:00+05:30') } });
+  assert.equal(await runLabResponseSlaSweep({ now: new Date('2036-01-08T10:59:00+05:30') }), 0);
+  assert.equal(await runLabResponseSlaSweep({ now: new Date('2036-01-08T11:00:00+05:30') }), 1);
 });
 
 test('a fresh PENDING booking (younger than the 1h pre-filter) is never touched', async () => {

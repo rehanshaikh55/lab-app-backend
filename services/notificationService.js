@@ -3,6 +3,8 @@ import Notification from '../models/notification.js';
 import { FCM_ENABLED } from '../config/env.js';
 import { initFirebase } from '../config/firebase.js';
 import { brevoTransport } from '../integrations/email/brevo.js';
+import { labResponseDeadline } from './_shared/labResponse.js';
+import { formatIstDate } from './_shared/dues.js';
 
 // userId -> Set<socket>
 const sockets = new Map();
@@ -102,6 +104,29 @@ export const notifyBookingStatus = async (booking) => {
     body: copy[1],
     data: { bookingId: booking._id.toString(), status: booking.status },
   });
+};
+
+const formatIstDateTime = (date) => new Date(date).toLocaleString('en-IN', {
+  timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+});
+
+// Tells the lab owner about a new booking, in-app and by email, and by when to answer it.
+// Email is not private enough for health data: no patient name, address or tests. Never throws.
+export const notifyLabOfNewBooking = async ({ booking, lab }) => {
+  try {
+    const title = `New booking ${booking.code}`;
+    const kind = booking.collectionType === 'HOME' ? 'Home collection' : 'Lab visit';
+    const body = `${kind} at ${lab.name} on ${formatIstDate(booking.scheduledDate)}, ${booking.slot.start}. `
+      + `Accept or reject it by ${formatIstDateTime(labResponseDeadline({ booking, lab }))}, or it will be cancelled automatically.`;
+    await notify({ userId: lab.owner, event: 'NEW_BOOKING', title, body,
+      data: { bookingId: booking._id.toString(), labId: lab._id.toString() } });
+    const site = process.env.PARTNER_DASHBOARD_URL?.trim().replace(/\/+$/, '');
+    const text = `${body} ${site ? `Open the booking: ${site}/bookings/${booking._id}` : 'Open it in your Labzy partner dashboard.'}`;
+    const sent = await emailUser({ userId: lab.owner, subject: `${title} — Labzy`, text });
+    if (!sent) console.warn(`[booking] new-booking email for ${booking._id} not sent: no email provider or owner address`);
+  } catch (err) {
+    console.error(`[booking] new-booking alert failed for ${booking._id}:`, err.message);
+  }
 };
 
 export const listNotifications = async ({ userId, page = 1, limit = 20 }) => {

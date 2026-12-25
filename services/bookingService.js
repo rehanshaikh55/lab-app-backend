@@ -8,7 +8,7 @@ import { assertPreCollectionCancel, buildTimeline, saveTransition } from './_sha
 import { recordEvent } from './_shared/events.js';
 import { addMinutes, weekdayName } from './_shared/slotTime.js';
 import { reserveSlot, releaseSlot } from './slotCapacityService.js';
-import { notifyBookingStatus } from './notificationService.js';
+import { notifyBookingStatus, notifyLabOfNewBooking } from './notificationService.js';
 import { generateCode } from './bookingCodeService.js';
 import { evaluateCoupon } from './couponService.js';
 import { connect as connectMaskedCall } from './maskedCallService.js';
@@ -133,6 +133,7 @@ export const createBooking = async ({ user, labId, testIds, packageId, scheduled
       code,
       paymentMethod,
     });
+    notifyLabOfNewBooking({ booking, lab }); // not awaited: email must not slow booking down
     return withTimeline(booking);
   } catch (err) {
     await releaseSlot({ labId, scheduledDate, slotStart: slot.start });

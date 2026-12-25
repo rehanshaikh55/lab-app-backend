@@ -9,7 +9,7 @@ import { nextBookingDate } from '../../services/subscriptionService.js';
 import { priceBooking } from '../../services/_shared/pricing.js';
 import { resolveCart } from '../../services/bookingService.js';
 import { PUBLIC_LAB_FILTER } from '../../services/labCatalogService.js';
-import { notify } from '../../services/notificationService.js';
+import { notifyLabOfNewBooking, notify } from '../../services/notificationService.js';
 
 const REMINDER_LOOKAHEAD = 7 * 24 * 3600 * 1000;
 const APPROVAL_WINDOW    = 48 * 3600 * 1000;
@@ -93,6 +93,7 @@ export const runSubscriptionsJob = async ({ now = new Date(), log } = {}) => {
             homeCollectionFee: pricing.collectionFee, code,
             idempotencyKey: `sub_${claimed._id}_${found.date.toISOString().slice(0, 10)}`,
           });
+          notifyLabOfNewBooking({ booking, lab });
           await SubscriptionOccurrence.create({ subscription: claimed._id, scheduledFor: claimed.nextBookingDate,
             state: 'BOOKED', booking: booking._id, shiftedTo: found.shifted ? found.date : undefined });
           claimed.nextBookingDate = nextBookingDate(claimed.nextBookingDate, claimed.frequency, claimed.customIntervalDays);

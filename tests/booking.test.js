@@ -7,6 +7,7 @@ import Lab from '../models/lab.js';
 import Test from '../models/test.js';
 import BookingEvent from '../models/bookingEvent.js';
 import Booking from '../models/booking.js';
+import Notification from '../models/notification.js';
 import bcrypt from 'bcryptjs';
 
 let app, token, ownerToken, lab, testDoc, addressId;
@@ -132,6 +133,28 @@ test('HOME collectionType fee is waived when cart total is at/above homeCollecti
   const { booking } = res.json();
   assert.equal(booking.homeCollectionFee, 0);
   assert.equal(booking.totalAmount, testDoc.price + 29); // + convenience fee
+});
+
+test('a new booking alerts the lab owner in-app and by email, without patient or test details', async (t) => {
+  const sent = [];
+  process.env.BREVO_API_KEY = 'test-brevo';
+  t.mock.method(globalThis, 'fetch', async (_url, init) => { sent.push(JSON.parse(init.body)); return new Response('{}', { status: 201 }); });
+  t.after(() => { delete process.env.BREVO_API_KEY; });
+  await Notification.deleteMany({});
+  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: '2036-06-05', slot:{ start:'10:00' }, collectionType:'IN_LAB' };
+  const res = await app.inject({ method:'POST', url:'/api/bookings', headers:{ authorization:`Bearer ${token}` }, payload });
+  assert.equal(res.statusCode, 201);
+  const { booking } = res.json();
+  for (let i = 0; i < 100 && !sent.length; i += 1) await new Promise((r) => { setTimeout(r, 20); });
+
+  const alert = await Notification.findOne({ user: lab.owner, event: 'NEW_BOOKING' });
+  assert.equal(alert.data.bookingId, booking._id);
+  assert.equal(sent.length, 1);
+  const mail = JSON.stringify(sent[0]);
+  assert.match(mail, /o@x\.com/);
+  assert.ok(mail.includes(booking.code));
+  assert.ok(mail.includes('10:00'));
+  assert.ok(!mail.includes('Cust') && !mail.includes('CBC'));
 });
 
 test('booking detail offers the lab UPI link only between lab acceptance and payment', async () => {

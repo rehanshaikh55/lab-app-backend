@@ -1,3 +1,4 @@
+import { notifyLabOfNewBooking } from './notificationService.js';
 import Subscription from '../models/subscription.js';
 import SubscriptionOccurrence from '../models/subscriptionOccurrence.js';
 import Lab from '../models/lab.js';
@@ -114,6 +115,7 @@ export const approveOccurrence = async ({ userId, occurrenceId }) => {
     homeCollectionFee: pricing.collectionFee, code,
     idempotencyKey: `sub_${sub._id}_${found.date.toISOString().slice(0, 10)}`,
   });
+  notifyLabOfNewBooking({ booking, lab });
   occ.state = 'BOOKED';
   occ.booking = booking._id;
   occ.shiftedTo = found.shifted ? found.date : undefined;

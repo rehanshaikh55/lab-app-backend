@@ -144,6 +144,7 @@ export const quoteCart = async ({ codes, lat, lng, radius = 10000 }) => {
       homeCollectionAvailable: rows.every((r) => r.homeCollection),
       homeCollectionFee: l.policy?.homeCollectionFee ?? 0,
       homeCollectionWaiverAbove: l.policy?.homeCollectionWaiverAbove ?? 0,
+      acceptsUpi: !!l.upiId,
       convenienceFee, // added to every booking by priceBooking
     });
   }
