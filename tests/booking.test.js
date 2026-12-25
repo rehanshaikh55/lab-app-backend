@@ -9,7 +9,7 @@ import BookingEvent from '../models/bookingEvent.js';
 import Booking from '../models/booking.js';
 import bcrypt from 'bcryptjs';
 
-let app, token, ownerToken, lab, testDoc;
+let app, token, ownerToken, lab, testDoc, addressId;
 
 const openAllWeek = {
   monday:{open:'09:00',close:'18:00'}, tuesday:{open:'09:00',close:'18:00'},
@@ -32,7 +32,8 @@ beforeEach(async () => {
     isActive:true, isVerified:true,
   });
   testDoc = await Test.create({ lab: lab._id, name:'CBC', price:300, isActive:true });
-  await User.create({ name:'Cust', email:'c@x.com', roles:['CUSTOMER'], passwordHash: await bcrypt.hash('pass123',12) });
+  const cust = await User.create({ name:'Cust', email:'c@x.com', roles:['CUSTOMER'], addresses:[{ label:'Home', line1:'12 MG Road', city:'Pune', state:'Maharashtra', zipCode:'411001' }], passwordHash: await bcrypt.hash('pass123',12) });
+  addressId = cust.addresses[0]._id.toString();
   const login = await app.inject({ method:'POST', url:'/api/auth/login', payload:{ email:'c@x.com', password:'pass123' } });
   token = login.json().accessToken;
   const ownerLogin = await app.inject({ method:'POST', url:'/api/auth/login', payload:{ email:'o@x.com', password:'pass123' } });
@@ -115,7 +116,7 @@ const daysFromNow = (n) => { const d = new Date(); d.setDate(d.getDate() + n); r
 
 test('HOME collectionType applies lab.policy.homeCollectionFee to totalAmount and stores it', async () => {
   await Lab.findByIdAndUpdate(lab._id, { 'policy.homeCollectionFee': 50, 'policy.homeCollectionWaiverAbove': 1000 });
-  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: futureThursday, slot:{ start:'09:00' }, collectionType:'HOME' };
+  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: futureThursday, slot:{ start:'09:00' }, collectionType:'HOME', userAddressId: addressId };
   const res = await app.inject({ method:'POST', url:'/api/bookings', headers:{ authorization:`Bearer ${token}` }, payload });
   assert.equal(res.statusCode, 201);
   const { booking } = res.json();
@@ -125,12 +126,58 @@ test('HOME collectionType applies lab.policy.homeCollectionFee to totalAmount an
 
 test('HOME collectionType fee is waived when cart total is at/above homeCollectionWaiverAbove', async () => {
   await Lab.findByIdAndUpdate(lab._id, { 'policy.homeCollectionFee': 50, 'policy.homeCollectionWaiverAbove': 100 });
-  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: futureThursday, slot:{ start:'09:30' }, collectionType:'HOME' };
+  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: futureThursday, slot:{ start:'09:30' }, collectionType:'HOME', userAddressId: addressId };
   const res = await app.inject({ method:'POST', url:'/api/bookings', headers:{ authorization:`Bearer ${token}` }, payload });
   assert.equal(res.statusCode, 201);
   const { booking } = res.json();
   assert.equal(booking.homeCollectionFee, 0);
   assert.equal(booking.totalAmount, testDoc.price + 29); // + convenience fee
+});
+
+test('booking detail offers the lab UPI link only between lab acceptance and payment', async () => {
+  await Lab.findByIdAndUpdate(lab._id, { upiId: 'laba@okaxis', upiName: 'Lab A Diagnostics' });
+  const headers = { authorization:`Bearer ${token}` };
+  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: futureThursday, slot:{ start:'16:00' }, collectionType:'IN_LAB' };
+  const created = (await app.inject({ method:'POST', url:'/api/bookings', headers, payload })).json().booking;
+  const detail = async () => (await app.inject({ method:'GET', url:`/api/bookings/${created._id}`, headers })).json().booking;
+
+  assert.equal((await detail()).upiPayment, null); // not accepted yet: it could still be cancelled
+  await app.inject({ method:'POST', url:`/api/partner/bookings/${created._id}/accept`, headers:{ authorization:`Bearer ${ownerToken}` } });
+  const { upiPayment } = await detail();
+  assert.equal(upiPayment.upiId, 'laba@okaxis');
+  assert.equal(upiPayment.name, 'Lab A Diagnostics');
+  assert.equal(upiPayment.amount, created.totalAmount);
+  const link = new URL(upiPayment.link);
+  assert.equal(link.searchParams.get('pa'), 'laba@okaxis');
+  assert.equal(link.searchParams.get('am'), `${created.totalAmount}.00`);
+  assert.equal(link.searchParams.get('tn'), created.code);
+
+  await Booking.updateOne({ _id: created._id }, { collectedPayment: { amount: created.totalAmount, method: 'UPI', at: new Date() } });
+  assert.equal((await detail()).upiPayment, null);
+});
+
+test('booking detail has no UPI payment when the lab has no UPI ID', async () => {
+  const headers = { authorization:`Bearer ${token}` };
+  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: futureThursday, slot:{ start:'16:30' }, collectionType:'IN_LAB' };
+  const { _id } = (await app.inject({ method:'POST', url:'/api/bookings', headers, payload })).json().booking;
+  await app.inject({ method:'POST', url:`/api/partner/bookings/${_id}/accept`, headers:{ authorization:`Bearer ${ownerToken}` } });
+  assert.equal((await app.inject({ method:'GET', url:`/api/bookings/${_id}`, headers })).json().booking.upiPayment, null);
+});
+
+test('HOME booking without a valid saved address is rejected and holds no slot', async () => {
+  const headers = { authorization:`Bearer ${token}` };
+  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: futureThursday, slot:{ start:'11:00' }, collectionType:'HOME' };
+  const deleted = new mongoose.Types.ObjectId().toString();
+  for (const p of [payload, { ...payload, userAddressId: deleted }]) {
+    const res = await app.inject({ method:'POST', url:'/api/bookings', headers, payload: p });
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.json().type, 'https://labzy.in/errors/ADDRESS_REQUIRED');
+    assert.match(res.json().detail, /address/i);
+  }
+  // The slot has a capacity of 1, so this only succeeds if nothing above reserved it.
+  const ok = await app.inject({ method:'POST', url:'/api/bookings', headers, payload: { ...payload, userAddressId: addressId } });
+  assert.equal(ok.statusCode, 201);
+  assert.equal(ok.json().booking.userAddress.line1, '12 MG Road');
 });
 
 test('new booking slotHoldExpiry is ~10 minutes out (not 15)', async () => {

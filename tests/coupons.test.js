@@ -37,7 +37,7 @@ beforeEach(async () => {
   });
   t1 = await Test.create({ lab: lab._id, name:'CBC', price:299, isActive:true });
   t2 = await Test.create({ lab: lab._id, name:'Lipid', price:549, isActive:true });
-  user = await User.create({ name:'Cust', email:'c@x.com', roles:['CUSTOMER'], passwordHash: await bcrypt.hash('pass123',12) });
+  user = await User.create({ name:'Cust', email:'c@x.com', roles:['CUSTOMER'], addresses:[{ label:'Home', line1:'12 MG Road', city:'Pune', state:'Maharashtra', zipCode:'411001' }], passwordHash: await bcrypt.hash('pass123',12) });
   const login = await app.inject({ method:'POST', url:'/api/auth/login', payload:{ email:'c@x.com', password:'pass123' } });
   token = login.json().accessToken;
   await seedCoupons();
@@ -114,7 +114,7 @@ test('home collection fee waiver uses the pre-discount subtotal', async () => {
   await Lab.updateOne({ _id: lab._id }, { policy: { homeCollectionFee: 100, homeCollectionWaiverAbove: 700 } });
   const res = await app.inject({ method:'POST', url:'/api/bookings', headers: auth(), payload: {
     labId: lab._id.toString(), testIds:[t1._id.toString(), t2._id.toString()],
-    scheduledDate: '2026-06-04', slot:{ start:'10:00' }, collectionType:'HOME', couponCode: 'LABZY50',
+    scheduledDate: '2026-06-04', slot:{ start:'10:00' }, collectionType:'HOME', userAddressId: user.addresses[0]._id.toString(), couponCode: 'LABZY50',
   } });
   assert.equal(res.statusCode, 201);
   const b = res.json().booking;

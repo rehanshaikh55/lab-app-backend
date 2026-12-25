@@ -216,6 +216,7 @@ test('POST /catalog/quote carries home collection fee and waiver unchanged', asy
   const body = (await postQuote({ codes: [CBC] })).json();
   const a = body.labs.find((l) => l.lab.name === 'Lab A');
   assert.equal(a.homeCollectionFee, 49);
+  assert.equal(a.convenienceFee, 29);
   assert.equal(a.homeCollectionWaiverAbove, 499);
 });
 

@@ -2,6 +2,7 @@ import Lab from '../models/lab.js';
 import Test from '../models/test.js';
 import { expand } from './searchSynonymService.js';
 import { PUBLIC_LAB_FILTER } from './labCatalogService.js';
+import { getPlatformSettings } from './platformSettingsService.js';
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -85,6 +86,7 @@ export const listCatalog = async (q = {}) => {
 
 // Labs (active, optionally within radius) able to fulfil every code in the cart, cheapest first.
 export const quoteCart = async ({ codes, lat, lng, radius = 10000 }) => {
+  const { convenienceFee } = await getPlatformSettings();
   let labs;
   if (lat !== undefined && lng !== undefined) {
     labs = await Lab.aggregate([
@@ -142,6 +144,7 @@ export const quoteCart = async ({ codes, lat, lng, radius = 10000 }) => {
       homeCollectionAvailable: rows.every((r) => r.homeCollection),
       homeCollectionFee: l.policy?.homeCollectionFee ?? 0,
       homeCollectionWaiverAbove: l.policy?.homeCollectionWaiverAbove ?? 0,
+      convenienceFee, // added to every booking by priceBooking
     });
   }
   quotes.sort((a, b) => a.subtotal - b.subtotal || (b.lab.rating || 0) - (a.lab.rating || 0));

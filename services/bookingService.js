@@ -15,6 +15,7 @@ import { connect as connectMaskedCall } from './maskedCallService.js';
 import { priceBooking, patientSafeBooking } from './_shared/pricing.js';
 import { getPlatformSettings } from './platformSettingsService.js';
 import { PUBLIC_LAB_FILTER } from './labCatalogService.js';
+import { buildUpiLink } from './statementService.js';
 
 const HOLD_MS = 10 * 60 * 1000; // PRD §6.4 FR-5
 
@@ -85,9 +86,11 @@ export const createBooking = async ({ user, labId, testIds, packageId, scheduled
   const cart = await resolveCart({ labId, packageId, testIds });
 
   let userAddress = null;
-  if (collectionType === 'HOME' && userAddressId) {
+  if (collectionType === 'HOME') {
+    // Without an address nobody can collect the sample: refuse a missing or since-deleted one.
     const addr = user.addresses?.find((a) => a._id.toString() === userAddressId);
-    if (addr) userAddress = addr.toObject();
+    if (!addr) throw Errors.ADDRESS_REQUIRED();
+    userAddress = addr.toObject();
   }
 
   const patient = resolvePatient(user, dependentId);
@@ -158,6 +161,19 @@ export const listBookings = async ({ userId, status, page = 1, limit = 20 }) => 
   };
 };
 
+// How to pay the lab directly by UPI, or null when there is nothing to pay this way. Offered only
+// once the lab has accepted (a PENDING booking may still be cancelled) and until it records the
+// payment: Labzy cannot see a UPI transfer itself.
+const UPI_PAYABLE = ['CONFIRMED', 'RESCHEDULED', 'ASSISTANT_ASSIGNED', 'ON_THE_WAY', 'ARRIVED', 'COLLECTED', 'PROCESSING', 'COMPLETED'];
+const upiPaymentFor = async (booking) => {
+  if (booking.paymentMethod === 'ONLINE' || booking.collectedPayment?.at || !UPI_PAYABLE.includes(booking.status)) return null;
+  const lab = await Lab.findById(booking.lab?._id ?? booking.lab).select('name upiId upiName').lean();
+  if (!lab?.upiId) return null;
+  const name = lab.upiName || lab.name;
+  const amount = booking.totalAmount;
+  return { upiId: lab.upiId, name, amount, link: buildUpiLink({ upiId: lab.upiId, payeeName: name, amount, note: booking.code || 'Labzy booking' }) };
+};
+
 export const getBookingForUser = async ({ userId, bookingId }) => {
   const booking = await Booking.findById(bookingId)
     .populate('lab', 'name address phone photos rating offerText')
@@ -167,7 +183,7 @@ export const getBookingForUser = async ({ userId, bookingId }) => {
   if (!booking || booking.user.toString() !== userId.toString()) {
     throw Errors.BOOKING_NOT_FOUND(`/bookings/${bookingId}`);
   }
-  return withTimeline(booking);
+  return { ...withTimeline(booking), upiPayment: await upiPaymentFor(booking) };
 };
 
 export const cancelBooking = async ({ user, bookingId, reason }) => {

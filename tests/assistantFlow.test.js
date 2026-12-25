@@ -20,6 +20,7 @@ const openAllWeek = {
   sunday:{open:'09:00',close:'18:00'},
 };
 
+let addressId;
 const futureThursday = '2026-06-04'; // a Thursday
 
 before(async () => { app = await setupTestApp(); });
@@ -41,7 +42,8 @@ beforeEach(async () => {
   });
   testDoc = await Test.create({ lab: lab._id, name:'CBC', price:300, isActive:true });
 
-  await User.create({ name:'Cust', email:'c@x.com', roles:['CUSTOMER'], passwordHash: await bcrypt.hash('pass123',12) });
+  const cust = await User.create({ name:'Cust', email:'c@x.com', roles:['CUSTOMER'], addresses:[{ label:'Home', line1:'12 MG Road', city:'Pune', state:'Maharashtra', zipCode:'411001' }], passwordHash: await bcrypt.hash('pass123',12) });
+  addressId = cust.addresses[0]._id.toString();
   await User.create({ name:'Cust2', email:'c2@x.com', roles:['CUSTOMER'], passwordHash: await bcrypt.hash('pass123',12) });
   const assistantUser = await User.create({ name:'Assist', email:'a@x.com', roles:['LAB_ASSISTANT'], passwordHash: await bcrypt.hash('pass123',12) });
   assistantDoc = await LabAssistant.create({ user: assistantUser._id, lab: lab._id, name:'Assist', phone:'1234567890', isActive:true });
@@ -57,7 +59,7 @@ beforeEach(async () => {
 });
 
 const createConfirmedBooking = async (slotStart) => {
-  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: futureThursday, slot:{ start: slotStart }, collectionType:'HOME' };
+  const payload = { labId: lab._id.toString(), testIds:[testDoc._id.toString()], scheduledDate: futureThursday, slot:{ start: slotStart }, collectionType:'HOME', userAddressId: addressId };
   const created = await app.inject({ method:'POST', url:'/api/bookings', headers:{ authorization:`Bearer ${custToken}` }, payload });
   assert.equal(created.statusCode, 201);
   const id = created.json().booking._id;

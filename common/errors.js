@@ -63,6 +63,9 @@ export const Errors = {
     new DomainError('CONFLICT', 409, detail || 'Conflict'),
   VALIDATION_ERROR: (detail) =>
     new DomainError('VALIDATION_ERROR', 400, detail || 'Validation error'),
+  // Its own code: the patient app replaces VALIDATION_ERROR details with generic copy.
+  ADDRESS_REQUIRED: () =>
+    new DomainError('ADDRESS_REQUIRED', 400, 'Choose a collection address for home collection'),
   SERVICE_UNAVAILABLE: (detail) =>
     new DomainError('SERVICE_UNAVAILABLE', 503, detail || 'Service unavailable'),
   RESCHEDULE_CUTOFF_PASSED: (detail) =>
