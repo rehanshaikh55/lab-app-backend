@@ -6,6 +6,10 @@ import https from 'https';
 
 const GEOCODING_API_KEY = process.env.GOOGLE_MAPS_API_KEY;
 
+// Keeps Google's reason (e.g. REQUEST_DENIED: billing is off) instead of reporting every failure as "not found".
+const lookupError = (message, result) =>
+  new Error(`${message} (${[result.status, result.error_message].filter(Boolean).join(': ')})`);
+
 export const geocodeAddress = async (address) => {
   try {
     // Mock implementation - replace with actual API call
@@ -49,13 +53,15 @@ export const geocodeAddress = async (address) => {
               };
               resolve(locationData);
             } else {
-              reject(new Error('Address not found'));
+              reject(lookupError('Address not found', result));
             }
           } catch (error) {
             reject(error);
           }
         });
-      }).on('error', reject);
+      }).on('error', reject).setTimeout(5000, function () {
+        this.destroy(new Error('Address lookup timed out'));
+      });
     });
   } catch (error) {
     throw new Error(`Geocoding failed: ${error.message}`);
@@ -100,7 +106,7 @@ export const reverseGeocode = async (latitude, longitude) => {
               };
               resolve(locationData);
             } else {
-              reject(new Error('Coordinates not found'));
+              reject(lookupError('Coordinates not found', result));
             }
           } catch (error) {
             reject(error);

@@ -41,11 +41,29 @@ export const updateProfile = async ({ userId, body }) => {
   return withRegistrationStep(user);
 };
 
+// The parts of an address that decide where it is. Landmark (line2) is left out: it misleads the lookup.
+const PLACE_FIELDS = ['line1', 'city', 'state', 'zipCode', 'country'];
+
+// [lng, lat] for an address, or undefined when it cannot be found. Never blocks saving the address.
+const locateAddress = async (addr) => {
+  // Without a key geocodeAddress returns a made-up Bangalore location; do not store that.
+  if (!process.env.GOOGLE_MAPS_API_KEY) return undefined;
+  try {
+    const geo = await geocodeAddress(PLACE_FIELDS.map((k) => addr[k]).filter(Boolean).join(', '));
+    return geo.coordinates;
+  } catch (err) {
+    console.warn(`Address lookup failed: ${err.message}`);
+    return undefined;
+  }
+};
+
 export const addAddress = async ({ userId, body }) => {
   const user = await User.findById(userId);
   if (!user) throw Errors.NOT_FOUND('User');
-  const { label, line1, line2, city, state, zipCode, country, coordinates } = body;
-  user.addresses.push({ label, line1, line2, city, state, zipCode, country: country || 'India', coordinates });
+  const { label, line1, line2, city, state, zipCode } = body;
+  const country = body.country || 'India';
+  const coordinates = body.coordinates ?? await locateAddress({ line1, city, state, zipCode, country });
+  user.addresses.push({ label, line1, line2, city, state, zipCode, country, coordinates });
   await user.save();
   return user.addresses;
 };
@@ -55,8 +73,12 @@ export const updateAddress = async ({ userId, addressId, body }) => {
   if (!user) throw Errors.NOT_FOUND('User');
   const addr = user.addresses.id(addressId);
   if (!addr) throw Errors.NOT_FOUND('Address');
+  const moved = PLACE_FIELDS.some((k) => body[k] !== undefined && body[k] !== addr[k]);
   for (const k of ['label', 'line1', 'line2', 'city', 'state', 'zipCode', 'country', 'coordinates']) {
     if (body[k] !== undefined) addr[k] = k === 'coordinates' && body[k] === null ? [] : body[k];
+  }
+  if (body.coordinates === undefined && (moved || addr.coordinates?.length !== 2)) {
+    addr.coordinates = (await locateAddress(addr)) ?? [];
   }
   await user.save();
   return user.addresses;
@@ -91,7 +113,8 @@ export const updateLocation = async ({ userId, address, latitude, longitude }) =
           zipCode: geo.zipCode || '', country: geo.country || 'India',
         };
       }
-    } catch {
+    } catch (err) {
+      console.warn(`Location name lookup failed: ${err.message}`);
       resolvedAddress = `${latitude},${longitude}`;
     }
   }

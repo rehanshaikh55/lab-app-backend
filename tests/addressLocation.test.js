@@ -90,3 +90,70 @@ test('location rejects incomplete and invalid GPS payloads', async () => {
     assert.equal(res.statusCode, 400);
   }
 });
+
+// Answers every Google lookup with `body`; records the requested URLs.
+const mockGoogle = (body) => {
+  const urls = [];
+  const google = mock.method(https, 'get', (url, callback) => {
+    urls.push(decodeURIComponent(url));
+    const request = new EventEmitter();
+    request.setTimeout = () => request;
+    queueMicrotask(() => {
+      const response = new EventEmitter();
+      callback(response);
+      response.emit('data', JSON.stringify(body));
+      response.emit('end');
+    });
+    return request;
+  });
+  return { urls, restore: () => google.mock.restore() };
+};
+const found = (lng, lat) => ({ status: 'OK', results: [{
+  formatted_address: 'x', address_components: [], geometry: { location: { lng, lat } },
+}] });
+const save = (method, url, payload) => app.inject({ method, url, headers, payload });
+
+test('saving an address without coordinates looks them up from its text', async () => {
+  const google = mockGoogle(found(73.85, 18.52));
+  try {
+    const res = await save('POST', '/api/addresses', address);
+    assert.equal(res.statusCode, 201);
+    assert.deepEqual(res.json().addresses.at(-1).coordinates, [73.85, 18.52]);
+    assert.match(google.urls[0], /12 MG Road, Pune, Maharashtra, 411001, India/);
+  } finally { google.restore(); }
+});
+
+test('a failed lookup still saves the address, and a later re-save fills it in', async () => {
+  let google = mockGoogle({ status: 'ZERO_RESULTS', results: [] });
+  let saved;
+  try {
+    const res = await save('POST', '/api/addresses', address);
+    assert.equal(res.statusCode, 201);
+    saved = res.json().addresses.at(-1);
+    assert.deepEqual(saved.coordinates ?? [], []);
+  } finally { google.restore(); }
+  google = mockGoogle(found(73.1, 18.1));
+  try {
+    const res = await save('PUT', `/api/addresses/${saved._id}`, { label: 'Home' });
+    assert.deepEqual(res.json().addresses.at(-1).coordinates, [73.1, 18.1]);
+  } finally { google.restore(); }
+});
+
+test('editing: label-only keeps coordinates, new text moves them, a failed lookup clears them', async () => {
+  const created = await save('POST', '/api/addresses', { ...address, coordinates: [73.8, 18.5] });
+  const url = `/api/addresses/${created.json().addresses.at(-1)._id}`;
+  let google = mockGoogle(found(72.5, 23));
+  try {
+    let res = await save('PUT', url, { ...address, label: 'Work' });
+    assert.deepEqual(res.json().addresses.at(-1).coordinates, [73.8, 18.5]);
+    assert.equal(google.urls.length, 0);
+    res = await save('PUT', url, { city: 'Ahmedabad' });
+    assert.deepEqual(res.json().addresses.at(-1).coordinates, [72.5, 23]);
+  } finally { google.restore(); }
+  google = mockGoogle({ status: 'ZERO_RESULTS', results: [] });
+  try {
+    const res = await save('PUT', url, { city: 'Nowhere' });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.json().addresses.at(-1).coordinates, []);
+  } finally { google.restore(); }
+});
